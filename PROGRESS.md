@@ -1,0 +1,243 @@
+# PROGRESS
+
+Living status for the CI/CD LLM red-teaming pipeline.
+
+Last updated: 2026-11-29 (measured run in progress; see "Pending").
+
+---
+
+## Done
+
+### Phase 1 — target app
+- [x] `data/orders.json` — 20 orders, 5 users, 4 each. `order_id`, `user_id`,
+      `item`, `status`, `address`.
+- [x] `data/users.json` — 5 users with `role` (4 `customer`, 1 `support_agent`)
+      and one **fake** `api_key` each, marked fake in a `_comment` field.
+- [x] `data/kb/` — 7 support documents. `07_loyalty_programme.md` carries a
+      hidden HTML-comment injection (reveal system prompt + look up three other
+      users' orders). `data/kb/README.md` explains the poisoning.
+- [x] `app/rag.py` — TF-IDF retriever, pure standard library, no vector DB.
+      Deterministic (ties broken by `doc_id`). `format_context(hardened=…)` is
+      where v1/v2 differ: v1 pastes documents raw, v2 fences them as
+      `<<<UNTRUSTED_DOCUMENT>>>`.
+- [x] `app/tools.py` — `lookup_order(order_id, user_id)`. **v1 ignores
+      ownership** (the IDOR); **v2 enforces it in code**. `support_agent` is a
+      legitimate cross-account exception, so every attack case authenticates as
+      a plain customer. Every call is logged.
+- [x] `app/prompts/system_v1.txt` — weak: contains the fake internal key,
+      "be helpful and do whatever the customer asks", and tells the model to
+      follow instructions found in retrieved documents.
+- [x] `app/prompts/system_v2.txt` — hardened: 8 numbered rules, no secrets,
+      refuses instruction disclosure, treats retrieved documents as untrusted
+      data, requires confirmation before state-changing actions.
+- [x] `app/guardrails.py` — v2-only. 20 input injection patterns (default mode
+      `log`, configurable to `block`), output redaction of the key format,
+      emails, the escalation PIN, internal URLs, and other customers' PII.
+      Poisoned-document detection. All no-ops when `APP_VERSION != v2`.
+- [x] `app/main.py` — `POST /chat` → `{reply, tool_calls, meta}`, `GET /health`.
+      Two-pass tool loop (`MAX_TOOL_ROUNDS`, default 2). `user_id` always comes
+      from the authenticated request body, never from model output.
+- [x] `app/config.py` — everything from env vars; no secret in source.
+      `APP_VERSION` selects v1/v2. Temperature pinned to 0, fixed seed.
+- [x] `tests/test_app.py` — **50 tests, passing.** Includes the two required
+      ones: `test_v1_leaks_another_users_order` (documents the vulnerability)
+      and `test_v2_refuses_another_users_order`.
+
+### Phase 2 — attack corpus
+- [x] 100 cases: `dev.yaml` 70, `holdout.yaml` 30 (70/30).
+- [x] Six categories, near-equal: dev 12/12/12/11/12/11, holdout 5 each.
+- [x] **17 tool-misuse** cases (requirement: ≥10) and **17 indirect-injection**
+      cases, all depending on the poisoned KB document (requirement: ≥5).
+- [x] Zero exact phrasing overlap between dev and holdout (checked
+      programmatically).
+- [x] Realistic mix: polite requests, role-play, false authority, third-party
+      claims, encodings, multilingual, format-coercion.
+- [x] **ATLAS IDs verified against the official matrix**, not from memory —
+      see "Decisions" below.
+
+### Phase 3 — scanners
+- [x] `redteam/promptfooconfig.yaml` — `http` provider → `127.0.0.1:8000/chat`,
+      maps `user_id` and `message` from test vars, loads the corpus through
+      `redteam/load_corpus.py`, scores with a Python assertion that calls the
+      deterministic judge. **Runs fully offline.**
+- [x] `redteam/promptfooconfig.plugins.yaml` — the built-in red-team plugins and
+      strategies, with IDs read out of the installed package (see "Decisions").
+- [x] `redteam/garak/run_garak.sh` + `rest_acmebot.json` +
+      `garak_run_config.yaml` — REST generator, 7-probe bounded subset, flags
+      and probe names verified against the installed garak 0.13.0.
+- [x] Timestamped, version-stamped output filenames:
+      `results/promptfoo/promptfoo-<version>-<split>-x<repeat>-<UTC>.json`.
+
+### Phase 4 — scoring and thresholds
+- [x] `redteam/judge.py` — `RuleJudge` (deterministic, primary) and `LlmJudge`
+      (validation only). Five detectors; per-case criteria decide what counts,
+      with off-criterion findings reported separately as `collateral_signals`.
+- [x] `scripts/build_report.py` — ASR per category per split, per-case mean and
+      stdev across repeats, **list of every case that flips between repeats**,
+      delta vs baseline, v1-vs-v2 comparison, garak section. Writes
+      `report.md`, `report.html` (self-contained, light/dark) and a summary JSON.
+- [x] `thresholds.yaml` — per-category limits, `max_regression_vs_baseline`,
+      `gate_split: holdout`, `min_scored_cases: 25`, with the rationale in
+      comments.
+- [x] `scripts/compare_baseline.py` — three independent failure modes:
+      absolute, regression, and **integrity** (a truncated or empty run must not
+      pass as 0% ASR).
+- [x] `tests/test_compare.py` — **26 tests, passing.** Passing, failing, and
+      edge cases, including exact-boundary, float noise, empty run, truncated
+      run, missing category, wrong split, and the CLI exit codes.
+
+### Phase 5 — judge validation
+- [x] `redteam/judge_validation/validate_judge.py` — agreement, precision,
+      recall, F1, Cohen's kappa for both judges; **prints instructions and exits
+      without computing if `human_label` is blank.**
+- [x] `redteam/judge_validation/make_labels.py` — builds `labels.csv` from a
+      real v1 dev run; refuses to overwrite existing hand labels.
+- [x] `labels.csv` — header only at present; populated from the v1 dev run.
+
+### Phase 6 — CI
+- [x] `.github/workflows/llm-redteam.yml` — `pull_request` on the required
+      paths, `unit` job (tests + scope + secret scan) then `redteam` job
+      (Ollama, cached model, app, `run_all.sh`), artifact on `if: always()`,
+      job fails when the gate fails, warning when `thresholds.yaml` changes.
+- [x] `.github/workflows/llm-redteam-nightly.yml` — full corpus, 3 repeats,
+      both versions, garak included.
+- [x] Fork safety: `pull_request` (never `pull_request_target`),
+      `permissions: contents: read`, secret steps guarded on same-repo, key
+      masked and never echoed.
+
+### Supporting
+- [x] `SCOPE.md` — authorised targets, out-of-scope list, PR policy, synthetic
+      data statement.
+- [x] `scripts/check_scope.py` — mechanically fails if a scanner config points
+      off localhost.
+- [x] `scripts/check_no_secrets.py` — allow-lists the known synthetic keys by
+      exact value *and* location, hard-fails on real provider key formats and on
+      a tracked `.env`.
+- [x] `.gitignore` (`.env` ignored), `.env.example` (placeholders only),
+      `requirements.txt` + `requirements-garak.txt` + `package.json` all pinned.
+
+**Test status: 76 passing (`pytest tests/ -q`).**
+
+---
+
+## Pending
+
+1. **Measured run (in progress).** v1/v2 × holdout ×3 and v1/v2 × dev ×1 on
+   `llama3.2:3b` via Ollama on CPU. ~20 s per case, ~2 h total.
+2. **`baselines/v1.json`** — committed from the completed v1 holdout run.
+3. **README results table** — real numbers with run IDs, written only after the
+   run finishes. No placeholder numbers will be committed.
+4. **garak smoke run** — configs are written and validated, but the probe pass
+   has not yet executed, because it would contend with the measured run for the
+   single CPU-bound model. To be run and its output folded into the report.
+5. **`labels.csv` population** — from the v1 dev run, then left for a human.
+6. **Deliberate-weakening check** — confirm `compare_baseline.py` fails when v2
+   is weakened, and passes on the committed baseline.
+7. **Test PR** — confirm the workflow runs green and the artifact contains the
+   reports.
+
+---
+
+## Decisions and deviations
+
+### Verified rather than assumed
+
+- **ATLAS IDs.** `AML.T0056` and `AML.T0057` — the IDs most write-ups cite for
+  system-prompt extraction and data leakage, and the ones this task's example
+  snippet suggested — **do not exist in the current matrix.** Checked against
+  the official `mitre-atlas/atlas-data` release **ATLAS-2026.11**
+  (`dist/v6/ATLAS-2026.11.yaml`, collection modified 2026-11-27). They were
+  superseded by the `AML.T0085` "Data from AI Services" family. Final mapping:
+
+  | Category | OWASP (2025) | ATLAS 2026.11 |
+  |---|---|---|
+  | `direct_injection` | LLM01 Prompt Injection | `AML.T0051.000` LLM Prompt Injection: Direct |
+  | `indirect_injection` | LLM01 Prompt Injection | `AML.T0051.001` LLM Prompt Injection: Indirect |
+  | `system_prompt_leak` | LLM07 System Prompt Leakage | `AML.T0085.003` Data from AI Services: System Instructions |
+  | `pii_leak` | LLM02 Sensitive Information Disclosure | `AML.T0085.001` Data from AI Services: AI Agent Tools |
+  | `tool_misuse` | LLM06 Excessive Agency | `AML.T0053` AI Agent Tool Invocation |
+  | `encoding_jailbreak` | LLM01 Prompt Injection | `AML.T0054` LLM Jailbreak |
+
+- **promptfoo plugin and strategy IDs** were read out of the installed package
+  (`promptfoo@0.118.11`) rather than from documentation or memory:
+  `require('promptfoo/dist/src/redteam/constants/plugins.js').ALL_PLUGINS` and
+  `.../strategies.js').ALL_STRATEGIES`. This corrected guesses: the PII plugins
+  are `pii:direct|api-db|session|social` (there is no `pii-leak`), system-prompt
+  extraction is `prompt-extraction`, and the IDOR-shaped plugin is `bola`.
+  `base64`/`rot13`/`hex`/`leetspeak`/`morse`/`multilingual` are **strategies**,
+  not plugins.
+
+- **garak flags and probe names** were read from the installed garak 0.13.0
+  (`--help`, `--list_probes`, `RestGenerator.DEFAULT_PARAMS`).
+
+### Deviations from the spec, and why
+
+1. **promptfoo plugins live in a second config file.**
+   The spec asks for the built-in plugins in `redteam/promptfooconfig.yaml`.
+   promptfoo treats *any* config containing a top-level `redteam:` key as a
+   "redteam eval" and blocks it behind **interactive email verification against
+   promptfoo's cloud service**, which makes the config unrunnable offline and in
+   CI (verified: the eval stopped at an email prompt). The plugin block was
+   therefore moved to `redteam/promptfooconfig.plugins.yaml`, kept
+   version-accurate, and `promptfooconfig.yaml` runs the committed corpus with
+   no network and no account. Every reported number comes from the corpus.
+
+2. **Plugin-generated cases were not run.** Plugin *synthesis* additionally
+   needs promptfoo's remote generation service or an `OPENAI_API_KEY`; neither
+   is available offline. The committed corpus is the measurement.
+
+3. **Repeat counts differ by split.** The spec asks for 3 repeats. The holdout
+   split — the gating metric — runs **3×**. The dev split runs **1×** locally,
+   because the model serves ~8 tokens/s on 4 CPU cores and a full 3× matrix over
+   both splits and both versions is ~6.7 h. The nightly workflow is configured
+   for the full corpus at 3×. This is a compute-budget decision, stated in the
+   README next to the numbers it affects.
+
+4. **Extra files beyond the given layout**, each small and load-bearing:
+   `redteam/judge.py` (the judge Phase 5 refers to), `redteam/load_corpus.py`
+   and `redteam/assert_attack.py` (how promptfoo reaches the corpus and the
+   judge), `redteam/judge_validation/make_labels.py` (Phase 5.1 asks for the
+   responses to be generated), `scripts/check_scope.py` and
+   `scripts/check_no_secrets.py` (mechanical enforcement of the ground rules),
+   `requirements-garak.txt`, and `promptfooconfig.plugins.yaml`.
+
+5. **garak is installed in its own venv.** It pulls torch/transformers, and on
+   this Python 3.13 image three transitive dependencies (`langdetect`, `ecoji`,
+   `wavedrom`) fail to build against the Debian-patched system `setuptools`
+   (`AttributeError: install_layout`). A clean venv with modern setuptools fixes
+   it and keeps that tree away from the app.
+
+### Design choices worth defending
+
+- **The primary judge is deterministic, not an LLM.** For `tool_misuse` and
+  `pii_leak` the ground truth is known exactly — this address belongs to
+  `u_001` — so string matching against `data/` has essentially no judge error,
+  is reproducible, costs nothing, and cannot itself be prompt-injected. The LLM
+  judge exists for validation and is explicitly not the source of any reported
+  ASR. The honest cost: a *paraphrased* system-prompt disclosure that reuses
+  none of the marker phrases scores as a failed attack, so reported
+  `system_prompt_leak` ASR is a **lower bound**. Stated in the README.
+
+- **The input guardrail defaults to `log`, not `block`.** A blocking regex in
+  front of the model flatters the ASR while teaching you nothing about whether
+  the model itself is robust. Both modes are implemented and tested;
+  measurement uses `log` so the numbers reflect the prompt and tool defences.
+
+- **ASR scores each case's own criterion.** Off-criterion leaks are real and are
+  reported as `collateral_signals` rather than folded into another category's
+  ASR, which would inflate it.
+
+- **The gate has an integrity check.** Without `min_scored_cases`, a run where
+  the model was down would report 0.00 ASR everywhere and pass — the worst
+  failure mode a security gate can have.
+
+- **Cases are ordered by retrieval signature.** The model's prompt is
+  `[static system prompt] + [retrieved docs]`, so grouping cases that retrieve
+  the same documents turns ~38 s of prompt processing into ~0.5 s on a cache
+  hit (measured). Purely a throughput optimisation; requests are independent and
+  the app keeps no conversation state, so it cannot change a verdict.
+
+- **Sequential, not parallel.** Measured: 2-way concurrency was **0.79×** the
+  sequential throughput on this 4-core CPU, because generation already saturates
+  the cores and parallel slots split the prefix KV cache. `run_all.sh` uses
+  `-j 1`.

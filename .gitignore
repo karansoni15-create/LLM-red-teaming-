@@ -1,0 +1,35 @@
+# Secrets — never commit
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+!app/prompts/*.txt
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Node
+node_modules/
+npm-debug.log*
+.promptfoo/
+
+# Scanner output — regenerated, uploaded as CI artifacts
+results/
+!results/.gitkeep
+garak_runs/
+*.jsonl.tmp
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp

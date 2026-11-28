@@ -1,0 +1,24 @@
+# Pinned for reproducibility. Python 3.11+.
+#
+# The pipeline deliberately has NO heavyweight ML dependency: the retriever in
+# app/rag.py is TF-IDF implemented in the standard library, and the primary
+# judge is deterministic string matching. The only model dependency is an HTTP
+# call to Ollama (or any OpenAI-compatible endpoint).
+
+# --- target app ---
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+pydantic==2.10.4
+httpx==0.29.0
+
+# --- config, corpus, reporting ---
+PyYAML==6.0.3
+Jinja2==3.1.6
+
+# --- tests ---
+pytest==9.1.1
+
+# --- garak scanner (Phase 3) ---
+# Heavy (pulls torch/transformers). Installed separately in CI so a failure
+# here cannot block the promptfoo pass:
+#   pip install -r requirements-garak.txt

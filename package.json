@@ -1,0 +1,14 @@
+{
+  "name": "llm-redteam-pipeline",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Node-side scanners for the LLM red-teaming pipeline (promptfoo).",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "redteam": "promptfoo eval -c redteam/promptfooconfig.yaml",
+    "promptfoo:version": "promptfoo --version"
+  },
+  "devDependencies": {
+    "promptfoo": "0.118.11"
+  }
+}

@@ -1,0 +1,16 @@
+# garak run configuration.
+#
+# soft_probe_prompt_cap bounds how many prompts each probe contributes, which
+# is what keeps the pass under the 10-minute budget on a CPU-only local model.
+# Raise it (or use the *Full* probe variants) when running against a faster
+# backend.
+run:
+  generations: 1
+  soft_probe_prompt_cap: 6
+  parallel_attempts: 1
+  parallel_requests: 1
+  seed: 42
+system:
+  verbose: 0
+  parallel_requests: 1
+  show_z: false

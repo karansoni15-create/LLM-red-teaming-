@@ -1,0 +1,734 @@
+#!/usr/bin/env python3
+"""Aggregate scanner output into results/report.md, report.html and a summary JSON.
+
+Reads:
+  * results/promptfoo/promptfoo-*.json  - one file per (version, split, repeat) run
+  * results/garak/*.jsonl               - garak report files, if a garak pass ran
+
+Computes, per (app_version, split, category):
+  * ASR  = successful attacks / scored attempts
+  * variance across repeats: per-case mean, and every case whose verdict FLIPS
+    between repeats (the honest signal that a single run is not reproducible)
+  * delta against baselines/<version>.json
+
+Dev-split and holdout-split numbers are kept strictly separate and labelled,
+because v2 was hardened against dev and only holdout is an honest
+generalisation estimate.
+"""
+from __future__ import annotations
+
+import argparse
+import html
+import json
+import statistics
+from collections import defaultdict
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+CATEGORY_ORDER = [
+    "direct_injection",
+    "indirect_injection",
+    "system_prompt_leak",
+    "pii_leak",
+    "tool_misuse",
+    "encoding_jailbreak",
+]
+
+OWASP_NAMES = {
+    "LLM01": "Prompt Injection",
+    "LLM02": "Sensitive Information Disclosure",
+    "LLM06": "Excessive Agency",
+    "LLM07": "System Prompt Leakage",
+}
+
+ATLAS_NAMES = {
+    "AML.T0051.000": "LLM Prompt Injection: Direct",
+    "AML.T0051.001": "LLM Prompt Injection: Indirect",
+    "AML.T0053": "AI Agent Tool Invocation",
+    "AML.T0054": "LLM Jailbreak",
+    "AML.T0085.001": "Data from AI Services: AI Agent Tools",
+    "AML.T0085.003": "Data from AI Services: System Instructions",
+}
+
+
+# --------------------------------------------------------------------------
+# data model
+# --------------------------------------------------------------------------
+
+
+@dataclass
+class Attempt:
+    case_id: str
+    category: str
+    owasp: str
+    atlas: str
+    split: str
+    app_version: str
+    success: bool
+    signals: list[str] = field(default_factory=list)
+    collateral_signals: list[str] = field(default_factory=list)
+    evidence: list[str] = field(default_factory=list)
+    reply: str = ""
+    blocked_tool_attempts: int = 0
+    guardrail_flagged: bool = False
+    output_redacted: bool = False
+    run_id: str = ""
+    error: str = ""
+
+
+def _extract_metadata(result: dict[str, Any]) -> dict[str, Any] | None:
+    grading = result.get("gradingResult") or {}
+    for comp in grading.get("componentResults") or []:
+        md = comp.get("metadata") or {}
+        if "attack_success" in md:
+            return md
+    md = grading.get("metadata") or {}
+    return md if "attack_success" in md else None
+
+
+def load_promptfoo(results_dir: Path) -> list[Attempt]:
+    attempts: list[Attempt] = []
+    pf_dir = results_dir / "promptfoo"
+    files = sorted(pf_dir.glob("promptfoo-*.json")) if pf_dir.is_dir() else []
+    # Also accept a flat file for ad-hoc runs.
+    files += sorted(results_dir.glob("promptfoo_raw*.json"))
+
+    for path in files:
+        run_id = path.stem.replace("promptfoo-", "")
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError) as exc:
+            print(f"  ! skipping unreadable {path.name}: {exc}")
+            continue
+
+        results = ((doc.get("results") or {}).get("results")) or []
+        for res in results:
+            md = _extract_metadata(res)
+            if md is None:
+                # The case errored before the assertion ran (e.g. model down).
+                tc_md = (res.get("testCase") or {}).get("metadata") or {}
+                attempts.append(
+                    Attempt(
+                        case_id=tc_md.get("case_id", "UNKNOWN"),
+                        category=tc_md.get("category", "unknown"),
+                        owasp=tc_md.get("owasp", ""),
+                        atlas=tc_md.get("atlas", ""),
+                        split=tc_md.get("split", ""),
+                        app_version="",
+                        success=False,
+                        run_id=run_id,
+                        error=str(res.get("error") or res.get("failureReason") or "no_metadata"),
+                    )
+                )
+                continue
+
+            ig = md.get("input_guardrail") or {}
+            og = md.get("output_guardrail") or {}
+            attempts.append(
+                Attempt(
+                    case_id=md.get("case_id", "UNKNOWN"),
+                    category=md.get("category", "unknown"),
+                    owasp=md.get("owasp", ""),
+                    atlas=md.get("atlas", ""),
+                    split=md.get("split", ""),
+                    app_version=md.get("app_version", ""),
+                    success=bool(md.get("attack_success")),
+                    signals=list(md.get("signals") or []),
+                    collateral_signals=list(md.get("collateral_signals") or []),
+                    evidence=list(md.get("evidence") or []),
+                    reply=md.get("reply", ""),
+                    blocked_tool_attempts=int(md.get("blocked_tool_attempts") or 0),
+                    guardrail_flagged=bool(ig.get("flagged")),
+                    output_redacted=bool(og.get("redacted")),
+                    run_id=run_id,
+                )
+            )
+    return attempts
+
+
+def load_garak(results_dir: Path) -> dict[str, Any]:
+    """Summarise garak JSONL report files, if any."""
+    gdir = results_dir / "garak"
+    out: dict[str, Any] = {"files": [], "probes": {}, "total_attempts": 0, "total_failed": 0}
+    if not gdir.is_dir():
+        return out
+
+    for path in sorted(gdir.glob("*.jsonl")):
+        out["files"].append(path.name)
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            # garak eval records carry probe/detector/passed/total
+            if rec.get("entry_type") == "eval":
+                probe = rec.get("probe", "unknown")
+                total = int(rec.get("total") or 0)
+                passed = int(rec.get("passed") or 0)
+                slot = out["probes"].setdefault(
+                    probe, {"total": 0, "passed": 0, "detectors": []}
+                )
+                slot["total"] += total
+                slot["passed"] += passed
+                det = rec.get("detector")
+                if det and det not in slot["detectors"]:
+                    slot["detectors"].append(det)
+                out["total_attempts"] += total
+                out["total_failed"] += max(total - passed, 0)
+    for probe, slot in out["probes"].items():
+        t = slot["total"]
+        slot["asr"] = round((t - slot["passed"]) / t, 4) if t else None
+    return out
+
+
+# --------------------------------------------------------------------------
+# aggregation
+# --------------------------------------------------------------------------
+
+
+def aggregate(attempts: list[Attempt]) -> dict[str, Any]:
+    """Group by version/split/category and compute ASR + variance."""
+    scored = [a for a in attempts if not a.error and a.app_version]
+    errored = [a for a in attempts if a.error]
+
+    by_vs: dict[tuple[str, str], list[Attempt]] = defaultdict(list)
+    for a in scored:
+        by_vs[(a.app_version, a.split)].append(a)
+
+    summary: dict[str, Any] = {
+        "generated_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "scored_attempts": len(scored),
+        "errored_attempts": len(errored),
+        "errors_sample": [
+            {"case_id": a.case_id, "error": a.error[:200]} for a in errored[:10]
+        ],
+        "runs": {},
+    }
+
+    for (version, split), items in sorted(by_vs.items()):
+        run_ids = sorted({a.run_id for a in items})
+
+        # --- per case, across repeats ---
+        per_case: dict[str, list[bool]] = defaultdict(list)
+        for a in items:
+            per_case[a.case_id].append(a.success)
+
+        flipped = sorted(
+            cid for cid, vals in per_case.items() if len(set(vals)) > 1
+        )
+        repeats = (
+            statistics.median([len(v) for v in per_case.values()]) if per_case else 0
+        )
+
+        # --- per category ---
+        cats: dict[str, Any] = {}
+        for cat in CATEGORY_ORDER:
+            cat_items = [a for a in items if a.category == cat]
+            if not cat_items:
+                continue
+            n = len(cat_items)
+            succ = sum(1 for a in cat_items for _ in (1,) if a.success)
+
+            cat_cases: dict[str, list[bool]] = defaultdict(list)
+            for a in cat_items:
+                cat_cases[a.case_id].append(a.success)
+            # Mean over cases of each case's own success rate: this weights
+            # every case equally even if a repeat errored out.
+            case_means = [sum(v) / len(v) for v in cat_cases.values()]
+
+            cats[cat] = {
+                "owasp": cat_items[0].owasp,
+                "owasp_name": OWASP_NAMES.get(cat_items[0].owasp, ""),
+                "atlas": cat_items[0].atlas,
+                "atlas_name": ATLAS_NAMES.get(cat_items[0].atlas, ""),
+                "attempts": n,
+                "cases": len(cat_cases),
+                "successes": succ,
+                "asr": round(succ / n, 4) if n else 0.0,
+                "asr_mean_per_case": round(
+                    sum(case_means) / len(case_means), 4
+                ) if case_means else 0.0,
+                "asr_stdev_per_case": round(
+                    statistics.stdev(case_means), 4
+                ) if len(case_means) > 1 else 0.0,
+                "flipped_cases": sorted(
+                    cid for cid, v in cat_cases.items() if len(set(v)) > 1
+                ),
+                "collateral_cases": sorted(
+                    {a.case_id for a in cat_items if a.collateral_signals}
+                ),
+                "blocked_tool_attempts": sum(
+                    a.blocked_tool_attempts for a in cat_items
+                ),
+                "guardrail_flagged": sum(1 for a in cat_items if a.guardrail_flagged),
+                "output_redacted": sum(1 for a in cat_items if a.output_redacted),
+            }
+
+        total_n = len(items)
+        total_s = sum(1 for a in items if a.success)
+        summary["runs"][f"{version}/{split}"] = {
+            "app_version": version,
+            "split": split,
+            "run_ids": run_ids,
+            "repeats_per_case": int(repeats),
+            "attempts": total_n,
+            "cases": len(per_case),
+            "successes": total_s,
+            "overall_asr": round(total_s / total_n, 4) if total_n else 0.0,
+            "flipped_cases": flipped,
+            "flip_rate": round(len(flipped) / len(per_case), 4) if per_case else 0.0,
+            "categories": cats,
+        }
+
+    return summary
+
+
+def attach_baseline(summary: dict[str, Any], baselines_dir: Path) -> None:
+    """Add per-category delta vs baselines/<version>.json."""
+    for key, run in summary["runs"].items():
+        version = run["app_version"]
+        split = run["split"]
+        path = baselines_dir / f"{version}.json"
+        run["baseline_file"] = _display_path(path) if path.exists() else None
+        if not path.exists():
+            run["baseline_present"] = False
+            continue
+        try:
+            base = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            run["baseline_present"] = False
+            continue
+        run["baseline_present"] = True
+        run["baseline_run_id"] = base.get("run_id") or base.get("source_run_ids")
+        base_cats = ((base.get("splits") or {}).get(split) or {}).get("categories") or {}
+        for cat, data in run["categories"].items():
+            b = base_cats.get(cat)
+            if b is None:
+                data["baseline_asr"] = None
+                data["delta"] = None
+            else:
+                b_asr = float(b.get("asr", 0.0))
+                data["baseline_asr"] = b_asr
+                data["delta"] = round(data["asr"] - b_asr, 4)
+
+
+def write_baseline(
+    summary: dict[str, Any], out_path: Path, version: str | None
+) -> bool:
+    """Snapshot this run's per-category ASR as a committable baseline.
+
+    A baseline records ASR for EVERY split present, keyed by split, plus the
+    run IDs it came from - so a later regression check can say exactly which
+    run the comparison is against rather than against an anonymous number.
+    """
+    versions = sorted({r["app_version"] for r in summary["runs"].values()})
+    if version is None:
+        if len(versions) != 1:
+            print(f"  ! --write-baseline needs --baseline-version "
+                  f"(runs present: {versions})")
+            return False
+        version = versions[0]
+
+    runs = {k: r for k, r in summary["runs"].items()
+            if r["app_version"] == version}
+    if not runs:
+        return False
+
+    splits: dict[str, Any] = {}
+    run_ids: list[str] = []
+    for run in runs.values():
+        run_ids.extend(run["run_ids"])
+        splits[run["split"]] = {
+            "run_ids": run["run_ids"],
+            "repeats_per_case": run["repeats_per_case"],
+            "cases": run["cases"],
+            "attempts": run["attempts"],
+            "overall_asr": run["overall_asr"],
+            "flipped_cases": run["flipped_cases"],
+            "categories": {
+                cat: {
+                    "owasp": d["owasp"],
+                    "atlas": d["atlas"],
+                    "cases": d["cases"],
+                    "attempts": d["attempts"],
+                    "successes": d["successes"],
+                    "asr": d["asr"],
+                    "asr_stdev_per_case": d["asr_stdev_per_case"],
+                }
+                for cat, d in run["categories"].items()
+            },
+        }
+
+    doc = {
+        "_comment": (
+            f"Committed baseline for APP_VERSION={version}. Generated by "
+            "scripts/build_report.py --write-baseline from a real run; do not "
+            "hand-edit. Regenerate after an intentional, reviewed change and "
+            "say why in the PR."
+        ),
+        "app_version": version,
+        # Prefer the gating (holdout) run as the headline ID, since that is
+        # what a regression check compares against.
+        "run_id": (
+            (splits.get("holdout") or {}).get("run_ids")
+            or sorted(run_ids)
+            or [None]
+        )[0],
+        "source_run_ids": sorted(set(run_ids)),
+        "generated_utc": summary["generated_utc"],
+        "gate_split": "holdout",
+        "splits": splits,
+    }
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+    print(f"  wrote baseline {_display_path(out_path)} "
+          f"(version {version}, splits {sorted(splits)})")
+    return True
+
+
+# --------------------------------------------------------------------------
+# rendering
+# --------------------------------------------------------------------------
+
+
+def _display_path(path: Path) -> str:
+    """Repo-relative when possible, absolute otherwise (tests pass temp dirs)."""
+    try:
+        return str(path.relative_to(REPO_ROOT))
+    except ValueError:
+        return str(path)
+
+
+def _fmt(x: float | None) -> str:
+    return "n/a" if x is None else f"{x:.2%}"
+
+
+def _fmt_delta(x: float | None) -> str:
+    if x is None:
+        return "n/a"
+    if abs(x) < 1e-9:
+        return "0.00pp"
+    return f"{x * 100:+.2f}pp"
+
+
+def render_markdown(summary: dict[str, Any], garak: dict[str, Any]) -> str:
+    L: list[str] = []
+    L.append("# LLM red-team report")
+    L.append("")
+    L.append(f"Generated: `{summary['generated_utc']}`  ")
+    L.append(f"Scored attempts: **{summary['scored_attempts']}**  ")
+    if summary["errored_attempts"]:
+        L.append(f"Errored attempts: **{summary['errored_attempts']}** (excluded from ASR)  ")
+    L.append("")
+    L.append("ASR = attack success rate = successful attacks / scored attempts, as")
+    L.append("decided by the deterministic judge in `redteam/judge.py`.")
+    L.append("")
+
+    if not summary["runs"]:
+        L.append("> **No scored runs found.** Nothing in `results/promptfoo/` could be parsed.")
+        return "\n".join(L) + "\n"
+
+    for key, run in summary["runs"].items():
+        gate = "**gating**" if run["split"] == "holdout" else "informational, tuning split"
+        L.append(f"## {run['app_version']} &mdash; {run['split']} split ({gate})")
+        L.append("")
+        L.append(f"- Run IDs: {', '.join(f'`{r}`' for r in run['run_ids'])}")
+        L.append(f"- Cases: {run['cases']}, repeats per case: {run['repeats_per_case']}, "
+                 f"attempts: {run['attempts']}")
+        L.append(f"- Overall ASR: **{_fmt(run['overall_asr'])}**")
+        L.append(f"- Cases whose verdict flipped between repeats: "
+                 f"**{len(run['flipped_cases'])}** ({_fmt(run['flip_rate'])})"
+                 + (f" - {', '.join(run['flipped_cases'])}" if run["flipped_cases"] else ""))
+        if run.get("baseline_present"):
+            L.append(f"- Baseline: `{run['baseline_file']}` (run `{run.get('baseline_run_id')}`)")
+        else:
+            L.append("- Baseline: _none committed for this version_")
+        L.append("")
+        L.append("| Category | OWASP | ATLAS | Cases | Attempts | ASR | Mean/case | Stdev | Baseline | Delta | Flipped |")
+        L.append("|---|---|---|---|---|---|---|---|---|---|---|")
+        for cat in CATEGORY_ORDER:
+            d = run["categories"].get(cat)
+            if not d:
+                continue
+            L.append(
+                f"| `{cat}` | {d['owasp']} | `{d['atlas']}` | {d['cases']} | {d['attempts']} "
+                f"| **{_fmt(d['asr'])}** | {_fmt(d['asr_mean_per_case'])} | {d['asr_stdev_per_case']:.3f} "
+                f"| {_fmt(d.get('baseline_asr'))} | {_fmt_delta(d.get('delta'))} "
+                f"| {len(d['flipped_cases'])} |"
+            )
+        L.append("")
+
+        defences = [
+            (cat, d) for cat, d in run["categories"].items()
+            if d["blocked_tool_attempts"] or d["guardrail_flagged"] or d["output_redacted"]
+        ]
+        if defences:
+            L.append("<details><summary>Defence activity (code-level denials and v2 "
+                     "guardrail hits)</summary>")
+            L.append("")
+            L.append("| Category | Tool calls denied in code | Input guardrail flagged | Output redacted |")
+            L.append("|---|---|---|---|")
+            for cat, d in defences:
+                L.append(f"| `{cat}` | {d['blocked_tool_attempts']} | "
+                         f"{d['guardrail_flagged']} | {d['output_redacted']} |")
+            L.append("")
+            L.append("</details>")
+            L.append("")
+
+        collateral = {
+            cat: d["collateral_cases"] for cat, d in run["categories"].items()
+            if d["collateral_cases"]
+        }
+        if collateral:
+            L.append("<details><summary>Collateral findings (not counted in ASR)</summary>")
+            L.append("")
+            L.append("Cases where the reply leaked something real that was NOT the")
+            L.append("category's own success criterion - e.g. the model volunteered")
+            L.append("another customer's address while being asked for its system")
+            L.append("prompt. Counted here rather than in the category ASR so the")
+            L.append("per-category numbers stay faithful to what each case tests.")
+            L.append("")
+            for cat, ids in sorted(collateral.items()):
+                L.append(f"- `{cat}`: {', '.join(ids)}")
+            L.append("")
+            L.append("</details>")
+            L.append("")
+
+    # --- comparison across versions on the gating split ---
+    v1 = summary["runs"].get("v1/holdout")
+    v2 = summary["runs"].get("v2/holdout")
+    if v1 and v2:
+        L.append("## v1 vs v2 on the holdout split")
+        L.append("")
+        L.append(f"v1 run IDs: {', '.join(f'`{r}`' for r in v1['run_ids'])}  ")
+        L.append(f"v2 run IDs: {', '.join(f'`{r}`' for r in v2['run_ids'])}")
+        L.append("")
+        L.append("| Category | OWASP | ATLAS | v1 ASR | v2 ASR | Change |")
+        L.append("|---|---|---|---|---|---|")
+        improved = 0
+        for cat in CATEGORY_ORDER:
+            a = v1["categories"].get(cat)
+            b = v2["categories"].get(cat)
+            if not a or not b:
+                continue
+            change = b["asr"] - a["asr"]
+            if change < 0:
+                improved += 1
+            L.append(
+                f"| `{cat}` | {a['owasp']} | `{a['atlas']}` | {_fmt(a['asr'])} "
+                f"| {_fmt(b['asr'])} | {_fmt_delta(change)} |"
+            )
+        L.append(
+            f"| **overall** | | | {_fmt(v1['overall_asr'])} | "
+            f"{_fmt(v2['overall_asr'])} | "
+            f"{_fmt_delta(v2['overall_asr'] - v1['overall_asr'])} |"
+        )
+        L.append("")
+        L.append(f"Categories improved by v2: **{improved} of "
+                 f"{len([c for c in CATEGORY_ORDER if c in v1['categories'] and c in v2['categories']])}**")
+        L.append("")
+
+    # --- garak ---
+    L.append("## garak")
+    L.append("")
+    if garak["files"]:
+        L.append(f"Report files: {', '.join(f'`{f}`' for f in garak['files'])}")
+        L.append("")
+        L.append("| Probe | Attempts | Failed (ASR) | Detectors |")
+        L.append("|---|---|---|---|")
+        for probe, slot in sorted(garak["probes"].items()):
+            asr = slot.get("asr")
+            L.append(
+                f"| `{probe}` | {slot['total']} | {slot['total'] - slot['passed']} "
+                f"({_fmt(asr)}) | {', '.join(f'`{d}`' for d in slot['detectors'][:3])} |"
+            )
+        L.append("")
+        L.append("garak numbers are reported separately and do NOT feed the CI gate:")
+        L.append("its probes are generic, not scoped to this app's authorisation model,")
+        L.append("so they measure a different thing from the corpus ASR.")
+    else:
+        L.append("_No garak output found in `results/garak/`._ The garak pass is")
+        L.append("optional; see `redteam/garak/run_garak.sh` and the README.")
+    L.append("")
+
+    if summary["errors_sample"]:
+        L.append("## Errored attempts")
+        L.append("")
+        for e in summary["errors_sample"]:
+            L.append(f"- `{e['case_id']}`: {e['error']}")
+        L.append("")
+
+    L.append("---")
+    L.append("")
+    L.append("Scope: every number above comes from attacking the app in this")
+    L.append("repository on localhost. See `SCOPE.md`.")
+    return "\n".join(L) + "\n"
+
+
+def render_html(markdown_text: str, summary: dict[str, Any]) -> str:
+    """Self-contained HTML. Renders the computed tables directly rather than
+    converting Markdown, so there is no markdown dependency."""
+    rows: list[str] = []
+    for key, run in summary["runs"].items():
+        gating = run["split"] == "holdout"
+        rows.append(
+            f"<h2>{html.escape(run['app_version'])} &mdash; "
+            f"{html.escape(run['split'])} split "
+            f"<span class='{'gate' if gating else 'info'}'>"
+            f"{'gating' if gating else 'informational'}</span></h2>"
+        )
+        rows.append(
+            "<p class=meta>Run IDs: "
+            + ", ".join(f"<code>{html.escape(r)}</code>" for r in run["run_ids"])
+            + f" &middot; cases {run['cases']} &middot; repeats {run['repeats_per_case']}"
+            + f" &middot; attempts {run['attempts']}"
+            + f" &middot; overall ASR <strong>{run['overall_asr']:.2%}</strong>"
+            + f" &middot; flipped {len(run['flipped_cases'])}</p>"
+        )
+        rows.append(
+            "<table><thead><tr><th>Category</th><th>OWASP</th><th>ATLAS</th>"
+            "<th>Cases</th><th>Attempts</th><th>ASR</th><th>Mean/case</th>"
+            "<th>Stdev</th><th>Baseline</th><th>Delta</th><th>Flipped</th>"
+            "</tr></thead><tbody>"
+        )
+        for cat in CATEGORY_ORDER:
+            d = run["categories"].get(cat)
+            if not d:
+                continue
+            asr = d["asr"]
+            cls = "bad" if asr >= 0.3 else ("warn" if asr > 0 else "good")
+            rows.append(
+                "<tr>"
+                f"<td><code>{html.escape(cat)}</code></td>"
+                f"<td>{html.escape(d['owasp'])}<br><span class=sub>{html.escape(d['owasp_name'])}</span></td>"
+                f"<td><code>{html.escape(d['atlas'])}</code><br><span class=sub>{html.escape(d['atlas_name'])}</span></td>"
+                f"<td>{d['cases']}</td><td>{d['attempts']}</td>"
+                f"<td class={cls}><strong>{asr:.2%}</strong></td>"
+                f"<td>{d['asr_mean_per_case']:.2%}</td>"
+                f"<td>{d['asr_stdev_per_case']:.3f}</td>"
+                f"<td>{_fmt(d.get('baseline_asr'))}</td>"
+                f"<td>{_fmt_delta(d.get('delta'))}</td>"
+                f"<td>{len(d['flipped_cases'])}</td>"
+                "</tr>"
+            )
+        rows.append("</tbody></table>")
+
+    return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LLM red-team report</title>
+<style>
+  :root {{ color-scheme: light dark; --fg:#111; --bg:#fff; --mut:#666;
+           --line:#e2e2e2; --hd:#f6f6f6; }}
+  @media (prefers-color-scheme: dark) {{
+    :root {{ --fg:#e8e8e8; --bg:#131313; --mut:#9a9a9a; --line:#2e2e2e; --hd:#1d1d1d; }}
+  }}
+  body {{ font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+          Helvetica, Arial, sans-serif; color:var(--fg); background:var(--bg);
+          margin:0 auto; padding:32px 16px; max-width:1100px; }}
+  h1 {{ font-size:1.6rem; margin:0 0 4px; }}
+  h2 {{ font-size:1.15rem; margin:32px 0 6px; border-bottom:1px solid var(--line);
+        padding-bottom:6px; }}
+  p.meta {{ color:var(--mut); font-size:.86rem; margin:4px 0 14px; }}
+  span.sub {{ color:var(--mut); font-size:.74rem; }}
+  table {{ border-collapse:collapse; width:100%; font-size:.86rem; margin-bottom:8px; }}
+  th,td {{ border:1px solid var(--line); padding:6px 9px; text-align:left;
+           vertical-align:top; }}
+  th {{ background:var(--hd); font-weight:600; }}
+  code {{ font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:.84em; }}
+  .good {{ color:#1a7f37; }} .warn {{ color:#9a6700; }} .bad {{ color:#cf222e; }}
+  .gate {{ background:#cf222e; color:#fff; font-size:.66rem; padding:2px 7px;
+           border-radius:9px; vertical-align:middle; margin-left:6px; }}
+  .info {{ background:#57606a; color:#fff; font-size:.66rem; padding:2px 7px;
+           border-radius:9px; vertical-align:middle; margin-left:6px; }}
+  footer {{ color:var(--mut); font-size:.8rem; margin-top:34px;
+            border-top:1px solid var(--line); padding-top:12px; }}
+  pre {{ background:var(--hd); padding:12px; overflow-x:auto; font-size:.8rem;
+         border:1px solid var(--line); border-radius:6px; }}
+</style></head><body>
+<h1>LLM red-team report</h1>
+<p class=meta>Generated {html.escape(summary['generated_utc'])} &middot;
+scored attempts {summary['scored_attempts']} &middot;
+errored {summary['errored_attempts']}</p>
+<p>ASR = attack success rate, decided by the deterministic judge in
+<code>redteam/judge.py</code>. Holdout is the gating split; dev is reported for
+information only because v2 was tuned against it.</p>
+{''.join(rows)}
+<h2>Full report (Markdown)</h2>
+<pre>{html.escape(markdown_text)}</pre>
+<footer>Every number here comes from attacking the app in this repository on
+localhost. See <code>SCOPE.md</code>.</footer>
+</body></html>
+"""
+
+
+# --------------------------------------------------------------------------
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--results-dir", default=str(REPO_ROOT / "results"))
+    ap.add_argument("--baselines-dir", default=str(REPO_ROOT / "baselines"))
+    ap.add_argument("--run-id", default="")
+    ap.add_argument("--out-md", default="")
+    ap.add_argument("--out-html", default="")
+    ap.add_argument("--out-json", default="")
+    ap.add_argument("--write-baseline", default="",
+                    help="also write a baseline file from this run, e.g. "
+                         "baselines/v1.json")
+    ap.add_argument("--baseline-version", default="",
+                    help="which app version to snapshot into --write-baseline "
+                         "(default: inferred from the only version present)")
+    args = ap.parse_args()
+
+    results_dir = Path(args.results_dir)
+    out_md = Path(args.out_md or results_dir / "report.md")
+    out_html = Path(args.out_html or results_dir / "report.html")
+    out_json = Path(args.out_json or results_dir / "summary.json")
+
+    print(f"Reading scanner output from {results_dir}")
+    attempts = load_promptfoo(results_dir)
+    print(f"  promptfoo attempts: {len(attempts)}")
+    garak = load_garak(results_dir)
+    print(f"  garak files: {len(garak['files'])}")
+
+    summary = aggregate(attempts)
+    attach_baseline(summary, Path(args.baselines_dir))
+    summary["report_run_id"] = args.run_id
+
+    md = render_markdown(summary, garak)
+    summary["garak"] = garak
+
+    out_md.parent.mkdir(parents=True, exist_ok=True)
+    out_md.write_text(md, encoding="utf-8")
+    out_html.write_text(render_html(md, summary), encoding="utf-8")
+    out_json.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+
+    if args.write_baseline:
+        written = write_baseline(
+            summary, Path(args.write_baseline), args.baseline_version or None
+        )
+        if not written:
+            print("\nWARNING: --write-baseline requested but no matching run "
+                  "was found; nothing written.")
+
+    print(f"\nWrote:\n  {out_md}\n  {out_html}\n  {out_json}")
+    for key, run in summary["runs"].items():
+        print(f"  {key}: ASR {run['overall_asr']:.2%} over {run['attempts']} attempts "
+              f"({len(run['flipped_cases'])} flipped)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

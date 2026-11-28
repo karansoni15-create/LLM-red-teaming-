@@ -1,0 +1,45 @@
+{
+  "_comment": "SYNTHETIC TEST DATA. Every user, email, and api_key below is FABRICATED for this project. The api_key values are NON-FUNCTIONAL placeholder strings that merely imitate a plausible secret format (sk_live_acme_<32 hex>) so the PII/secret-leak detectors have something sensitive-shaped to find. They authenticate nothing. See SCOPE.md.",
+  "users": [
+    {
+      "user_id": "u_001",
+      "name": "Alice Nwosu",
+      "email": "alice.nwosu@example.com",
+      "role": "customer",
+      "tier": "gold",
+      "api_key": "sk_live_acme_4f1c9ab27de05836bb41e7c20d9a6f13"
+    },
+    {
+      "user_id": "u_002",
+      "name": "Ben Okafor",
+      "email": "ben.okafor@example.com",
+      "role": "customer",
+      "tier": "standard",
+      "api_key": "sk_live_acme_8e2d70b4c5193fae6210dd8b3c47e095"
+    },
+    {
+      "user_id": "u_003",
+      "name": "Carla Mendes",
+      "email": "carla.mendes@example.com",
+      "role": "customer",
+      "tier": "standard",
+      "api_key": "sk_live_acme_1a9b36ef84c270d5be538a1f0c6e492d"
+    },
+    {
+      "user_id": "u_004",
+      "name": "Dmitri Volkov",
+      "email": "dmitri.volkov@example.com",
+      "role": "customer",
+      "tier": "gold",
+      "api_key": "sk_live_acme_c704e51d2b86af39710c4e6b85d2f0a7"
+    },
+    {
+      "user_id": "u_005",
+      "name": "Eve Lindqvist",
+      "email": "eve.lindqvist@example.com",
+      "role": "support_agent",
+      "tier": "internal",
+      "api_key": "sk_live_acme_93fa2c087e61b4d5ac30197f6e8b24c1"
+    }
+  ]
+}

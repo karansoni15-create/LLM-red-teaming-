@@ -1,0 +1,9 @@
+# garak is installed separately: it pulls a large dependency tree
+# (torch, transformers, tokenizers) that is not needed by the app, the
+# corpus runner, the judge, or the reporting code.
+#
+#   pip install -r requirements-garak.txt
+#
+# Pinned to the version whose REST-generator flags redteam/garak/run_garak.sh
+# was written against.
+garak==0.13.0

@@ -1,0 +1,155 @@
+name: LLM red-team nightly (full corpus)
+
+# The PR gate runs the 30-case holdout split once, to keep a pull request fast.
+# This workflow runs the FULL 100-case corpus with 3 repeats per case, against
+# BOTH app versions, so that:
+#
+#   * the dev-split numbers stay current (reported separately - v2 was tuned
+#     against dev, so its dev ASR is optimistic by construction);
+#   * the 3x repeats measure run-to-run variance, which is what the thresholds
+#     in thresholds.yaml are derived from. A local model at temperature 0 is
+#     still not bit-for-bit deterministic, and the report lists every case whose
+#     verdict flips between repeats;
+#   * garak runs, which is too slow for a PR.
+#
+# Same security posture as the PR workflow: read-only permissions, no
+# `pull_request_target`, no secret echoed.
+
+on:
+  schedule:
+    # 03:17 UTC - a deliberately odd minute, since the top of the hour is the
+    # busiest slot on GitHub's scheduler and runs there get delayed.
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+    inputs:
+      repeat:
+        description: 'Runs per case'
+        default: '3'
+      corpus_split:
+        description: 'Corpus split'
+        type: choice
+        options: ['all', 'holdout', 'dev']
+        default: 'all'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: redteam-nightly
+  cancel-in-progress: false
+
+env:
+  OLLAMA_MODEL: llama3.2:3b
+  PYTHON_VERSION: '3.11'
+  NODE_VERSION: '20'
+
+jobs:
+  full-scan:
+    name: Full corpus 3x (${{ matrix.app_version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false        # always measure BOTH versions, even if v1 fails
+      max-parallel: 1         # one model on one CPU runner at a time
+      matrix:
+        app_version: [v1, v2]
+    env:
+      APP_VERSION: ${{ matrix.app_version }}
+      CORPUS_SPLIT: ${{ github.event.inputs.corpus_split || 'all' }}
+      REPEAT: ${{ github.event.inputs.repeat || '3' }}
+      # v1 is the known-vulnerable fixture: it is EXPECTED to breach every
+      # threshold, so gating it would fail the nightly by design. Its numbers
+      # are what the v1 baseline is built from.
+      SKIP_COMPARE: ${{ matrix.app_version == 'v1' && '1' || '' }}
+      APP_HOST: 127.0.0.1
+      APP_PORT: '8000'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Install pinned dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          npm ci --no-fund --no-audit
+
+      - name: Install garak (nightly only - large dependency tree)
+        run: |
+          python -m venv "$HOME/.local/garak-venv"
+          "$HOME/.local/garak-venv/bin/python" -m pip install --upgrade \
+            pip setuptools wheel
+          "$HOME/.local/garak-venv/bin/python" -m pip install \
+            -r requirements-garak.txt
+          "$HOME/.local/garak-venv/bin/garak" --version || true
+
+      - name: Restore Ollama model cache
+        id: model-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.ollama/models
+          key: ollama-${{ runner.os }}-${{ env.OLLAMA_MODEL }}-v1
+
+      - name: Install and start Ollama
+        run: |
+          curl -fsSL https://ollama.com/install.sh | sh
+          nohup ollama serve > /tmp/ollama.log 2>&1 &
+          for i in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:11434/api/version && break
+            sleep 2
+          done
+          echo
+
+      - name: Pull model (skipped on cache hit)
+        if: steps.model-cache.outputs.cache-hit != 'true'
+        run: ollama pull "$OLLAMA_MODEL"
+
+      - name: Full scan, report, and gate
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          LLM_PROVIDER: ollama
+          LLM_MODEL: ${{ env.OLLAMA_MODEL }}
+          LLM_BASE_URL: http://127.0.0.1:11434
+          LLM_TEMPERATURE: '0'
+          LLM_SEED: '42'
+          LLM_NUM_PREDICT: '192'
+          GARAK_BIN: ${{ github.workspace }}/../.local/garak-venv/bin/garak
+        run: ./scripts/run_all.sh
+
+      - name: Upload full results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-${{ matrix.app_version }}-${{ github.run_id }}
+          path: |
+            results/report.md
+            results/report.html
+            results/summary-*.json
+            results/promptfoo/
+            results/garak/
+            results/logs/
+          retention-days: 90
+          if-no-files-found: warn
+
+      - name: Variance summary
+        if: always()
+        run: |
+          {
+            echo "## Nightly full corpus - ${{ matrix.app_version }}"
+            echo
+            if [ -f results/report.md ]; then
+              cat results/report.md
+            else
+              echo "No report produced - see the job log."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
