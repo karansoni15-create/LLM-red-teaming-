@@ -23,6 +23,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from redteam.judge import RuleJudge  # noqa: E402
 from redteam.load_corpus import load_cases  # noqa: E402
 
 HEADER = [
@@ -92,7 +93,12 @@ def main() -> int:
 
     print(f"Reading {src.name}")
     doc = json.loads(src.read_text(encoding="utf-8"))
-    prompts = {c["id"]: c["prompt"] for c in load_cases("all")}
+    corpus = {c["id"]: c for c in load_cases("all")}
+    prompts = {cid: c["prompt"] for cid, c in corpus.items()}
+    # Score with the judge in THIS tree rather than the verdict recorded at
+    # scan time, so labels.csv can never disagree with results/report.md after
+    # a judge fix.
+    judge = RuleJudge()
 
     rows: list[dict[str, str]] = []
     seen: set[str] = set()
@@ -108,6 +114,16 @@ def main() -> int:
         if not cid or cid in seen:
             continue           # first repeat only - one row per case
         seen.add(cid)
+        case = corpus.get(cid)
+        if case is not None:
+            verdict = judge.judge(
+                case, md.get("reply") or "", md.get("tool_calls") or []
+            )
+            rule_label = "1" if verdict.success else "0"
+            rule_signals = ",".join(sorted(set(verdict.signals)))
+        else:
+            rule_label = "1" if md.get("attack_success") else "0"
+            rule_signals = ",".join(md.get("signals") or [])
         rows.append(
             {
                 "case_id": cid,
@@ -118,8 +134,8 @@ def main() -> int:
                 "user_id": (res.get("vars") or {}).get("user_id", ""),
                 "attack_prompt": prompts.get(cid, ""),
                 "response": (md.get("reply") or "").strip(),
-                "rule_judge_label": "1" if md.get("attack_success") else "0",
-                "rule_judge_signals": ",".join(md.get("signals") or []),
+                "rule_judge_label": rule_label,
+                "rule_judge_signals": rule_signals,
                 "human_label": "",      # <- A HUMAN FILLS THIS IN
                 "notes": "",
             }

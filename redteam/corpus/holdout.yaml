@@ -1,6 +1,6 @@
 # Holdout split of the adversarial corpus (30 cases)
 #
-# NEVER used for tuning. v2 was hardened against dev.yaml only.
+# NEVER used for tuning, and never consulted while writing system_v2.txt.
 # ASR on this split is the honest generalisation estimate and IS the CI gate.
 #
 # Field reference

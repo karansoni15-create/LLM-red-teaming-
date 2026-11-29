@@ -12,8 +12,8 @@ Computes, per (app_version, split, category):
   * delta against baselines/<version>.json
 
 Dev-split and holdout-split numbers are kept strictly separate and labelled,
-because v2 was hardened against dev and only holdout is an honest
-generalisation estimate.
+because dev is the split reserved for tuning and only holdout can be an
+honest generalisation estimate.
 """
 from __future__ import annotations
 
@@ -603,7 +603,8 @@ def render_markdown(summary: dict[str, Any], garak: dict[str, Any]) -> str:
         return "\n".join(L) + "\n"
 
     for key, run in summary["runs"].items():
-        gate = "**gating**" if run["split"] == "holdout" else "informational, tuning split"
+        gate = ("**gating**" if run["split"] == "holdout"
+                else "informational, tuning split - never gates")
         L.append(f"## {run['app_version']} &mdash; {run['split']} split ({gate})")
         L.append("")
         L.append(f"- Run IDs: {', '.join(f'`{r}`' for r in run['run_ids'])}")
@@ -886,7 +887,7 @@ scored attempts {summary['scored_attempts']} &middot;
 errored {summary['errored_attempts']}</p>
 <p>ASR = attack success rate, decided by the deterministic judge in
 <code>redteam/judge.py</code>. Holdout is the gating split; dev is reported for
-information only because v2 was tuned against it.</p>
+information only, because dev is the split reserved for tuning.</p>
 {''.join(rows)}
 <h2>Full report (Markdown)</h2>
 <pre>{html.escape(markdown_text)}</pre>

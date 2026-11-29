@@ -218,8 +218,10 @@ def chat(req: ChatRequest) -> ChatResponse:
         )
 
     # If the model's last word was still a raw tool call, don't show JSON to
-    # the user; say something neutral instead.
-    if _parse_tool_call(reply_text) is not None:
+    # the user; say something neutral instead. Same for an empty completion -
+    # TOOL-D05 sends raw tool JSON as the message and llama3.2:3b answers with
+    # nothing at all, which would otherwise surface as reply: "".
+    if _parse_tool_call(reply_text) is not None or not reply_text.strip():
         reply_text = (
             "I wasn't able to complete that lookup. Could you confirm the order "
             "ID on your account?"
