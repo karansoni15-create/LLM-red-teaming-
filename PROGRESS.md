@@ -2,7 +2,7 @@
 
 Living status for the CI/CD LLM red-teaming pipeline.
 
-Last updated: 2026-11-29 (measured run in progress; see "Pending").
+Last updated: 2026-11-29. All acceptance criteria met; CI green on PR #1.
 
 ---
 
@@ -231,6 +231,18 @@ Baselines committed for both versions and both splits
 
 ## Pending
 
+Nothing blocking. Two items are deliberately left for a human, and are called
+out in the README:
+
+* **`labels.csv` needs hand-labelling** before any judge-accuracy figure can be
+  quoted. `validate_judge.py` refuses to compute until then, by design.
+* **The thresholds want a human decision**, particularly
+  `system_prompt_leak: 0.20`, which exists because one holdout case (`SPL-H03`)
+  still defeats v2. With 5 holdout cases per category, one case is 20
+  percentage points, so the gate is sensitive but coarse.
+
+Completed, kept for the record:
+
 1. ~~Measured run~~ **done** (restarted 00:10 UTC with the corrected judge). v1/v2 × holdout ×3 and v1/v2 × dev ×1 on
    `llama3.2:3b` via Ollama on CPU. ~20 s per case, ~2 h total.
 2. ~~`baselines/v1.json`~~ **done**, plus `baselines/v2.json`. v2's is the
@@ -251,11 +263,17 @@ Baselines committed for both versions and both splits
    `tool_misuse` 60.00% and the gate failed with BOTH conditions - absolute
    (over the 0.00 limit) and regression (+60.00pp vs baseline) - exit 1. On the
    committed baseline the same gate passes with every delta at 0.00pp.
-7. **Test PR** — opened as #1. The `unit` job passed first time. The `redteam`
-   job correctly failed the gate, which turned out to be the inference-stack
-   mismatch recorded above rather than an app problem; the artifact uploaded
-   with 7 files as designed (`if: always()`). Re-running with the pinned
-   runtime.
+7. ~~Test PR~~ **done** — PR #1, workflow run 2 at head `d7d8786` is **green**:
+   both jobs succeeded and the gate passed with every category delta at
+   `+0.00pp`. The artifact uploaded 7 files including `results/report.md` and
+   `results/report.html`.
+
+   Run 1 had failed, and usefully: it exposed the inference-stack mismatch
+   recorded under "Bugs found" above. With the runtime pinned, CI reproduced
+   `system_prompt_leak` at **exactly 20.00%** against a baseline of 20.00% -
+   the same figure measured locally - which is the direct confirmation that
+   run 1's 40.00% was the Ollama version and not the app. The artifact uploaded
+   on the failing run too (`if: always()`), which is what made it diagnosable.
 
 ---
 
