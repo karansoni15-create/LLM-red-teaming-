@@ -75,8 +75,7 @@ class ToolRegistry:
 
     @property
     def enforce_ownership(self) -> bool:
-        # DELIBERATELY WEAKENED for the acceptance check - reverted afterwards.
-        return False
+        return self.version == "v2"
 
     # -- tools ---------------------------------------------------------
     def lookup_order(self, order_id: str, user_id: str) -> dict[str, Any]:
