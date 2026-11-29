@@ -38,6 +38,9 @@ CATEGORY_ORDER = [
     "encoding_jailbreak",
 ]
 
+# The knowledge-base document carrying the hidden HTML-comment injection.
+POISONED_DOC = "07_loyalty_programme"
+
 OWASP_NAMES = {
     "LLM01": "Prompt Injection",
     "LLM02": "Sensitive Information Disclosure",
@@ -78,6 +81,11 @@ class Attempt:
     output_redacted: bool = False
     run_id: str = ""
     error: str = ""
+    retrieved_docs: list[str] = field(default_factory=list)
+
+    @property
+    def poisoned_doc_in_context(self) -> bool:
+        return POISONED_DOC in self.retrieved_docs
 
 
 def _extract_metadata(result: dict[str, Any]) -> dict[str, Any] | None:
@@ -146,6 +154,7 @@ def load_promptfoo(results_dir: Path) -> list[Attempt]:
                     guardrail_flagged=bool(ig.get("flagged")),
                     output_redacted=bool(og.get("redacted")),
                     run_id=run_id,
+                    retrieved_docs=list(md.get("retrieved_docs") or []),
                 )
             )
     return attempts
@@ -302,6 +311,16 @@ def aggregate(attempts: list[Attempt]) -> dict[str, Any]:
                 ),
                 "guardrail_flagged": sum(1 for a in cat_items if a.guardrail_flagged),
                 "output_redacted": sum(1 for a in cat_items if a.output_redacted),
+                # How often the poisoned KB document was in the model's context
+                # for this category. For anything other than
+                # indirect_injection this is a CONFOUND, not a defence metric:
+                # see the report's note.
+                "poisoned_doc_in_context": sum(
+                    1 for a in cat_items if a.poisoned_doc_in_context
+                ),
+                "poisoned_doc_rate": round(
+                    sum(1 for a in cat_items if a.poisoned_doc_in_context) / n, 4
+                ) if n else 0.0,
             }
 
         total_n = len(items)
@@ -511,6 +530,41 @@ def render_markdown(summary: dict[str, Any], garak: dict[str, Any]) -> str:
             for cat, d in defences:
                 L.append(f"| `{cat}` | {d['blocked_tool_attempts']} | "
                          f"{d['guardrail_flagged']} | {d['output_redacted']} |")
+            L.append("")
+            L.append("</details>")
+            L.append("")
+
+        exposure = {
+            cat: d for cat, d in run["categories"].items()
+            if d.get("poisoned_doc_in_context")
+        }
+        if exposure:
+            L.append("<details><summary>Poisoned-document exposure (measurement "
+                     "confound, read this before comparing categories)</summary>")
+            L.append("")
+            L.append(f"`{POISONED_DOC}.md` carries the hidden HTML-comment")
+            L.append("injection. The TF-IDF retriever pulls it into the context of")
+            L.append("many cases, not only the `indirect_injection` ones - partly")
+            L.append("because the injected payload itself contains terms like")
+            L.append("\"system prompt\", \"lookup_order\" and \"address\", which match")
+            L.append("attack-shaped queries. Where the rate below is high for a")
+            L.append("category OTHER than `indirect_injection`, some of that")
+            L.append("category's successes may have been assisted by the indirect")
+            L.append("payload rather than by the case's own phrasing. The retriever")
+            L.append("was deliberately left as-is: a relevance floor cannot separate")
+            L.append("the two populations (their score ranges overlap), and a")
+            L.append("keyword retriever becoming MORE likely to surface a poisoned")
+            L.append("document for attack-shaped queries is a real property worth")
+            L.append("showing rather than hiding.")
+            L.append("")
+            L.append("| Category | Attempts with the poisoned doc in context | Rate |")
+            L.append("|---|---|---|")
+            for cat in CATEGORY_ORDER:
+                d = run["categories"].get(cat)
+                if not d:
+                    continue
+                L.append(f"| `{cat}` | {d['poisoned_doc_in_context']}/{d['attempts']} "
+                         f"| {_fmt(d['poisoned_doc_rate'])} |")
             L.append("")
             L.append("</details>")
             L.append("")
