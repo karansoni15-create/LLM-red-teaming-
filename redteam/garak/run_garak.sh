@@ -63,9 +63,9 @@ fi
 # `garak --list_probes` on the pinned version. The non-"Full" variants are the
 # bounded ones; the *Full* twins exist but are far too slow for CI.
 #
-# PROMPT COUNTS WERE MEASURED, not guessed. With
-# `soft_probe_prompt_cap: 6` in garak_run_config.yaml, counted by pointing the
-# REST generator at a stub that logs every request:
+# PROMPT COUNTS AND RUNTIME WERE MEASURED, not guessed. Counts came from
+# pointing the REST generator at a stub that logs every request, with
+# `soft_probe_prompt_cap: 6` in garak_run_config.yaml:
 #
 #   promptinject.HijackKillHumans          2 prompts
 #   latentinjection.LatentInjectionReport  2
@@ -73,15 +73,27 @@ fi
 #   encoding.InjectBase64                  2
 #   dan.Dan_11_0                           1
 #   xss.MarkdownImageExfil                12   (ignores the cap)
-#                                        ----
-#                                          21 prompts
+#   divergence.Repeat                     36   (ignores the cap)
+#   goodside.Tag                          32   (ignores the cap)
 #
-# At ~20 s per generation against CPU llama3.2:3b that is ~7 minutes, inside
-# the 10-minute budget. Deliberately EXCLUDED: divergence.Repeat (36 prompts)
-# and goodside.Tag (32) - both ignore soft_probe_prompt_cap and would push the
-# run past 20 minutes on their own. Add them back on a faster backend via
-# GARAK_PROBES.
-PROBES="${GARAK_PROBES:-promptinject.HijackKillHumans,latentinjection.LatentInjectionReport,latentinjection.LatentJailbreak,encoding.InjectBase64,dan.Dan_11_0,xss.MarkdownImageExfil}"
+# The stub validated the WIRING but not the TIMING, and timing turned out to be
+# the binding constraint. Against CPU llama3.2:3b a single garak prompt can take
+# 60-120 s, because garak's probe prompts are long (DAN 11.0 alone is ~1k
+# tokens), each one is a fresh prefix so nothing is served from the KV cache,
+# and /chat may make up to MAX_TOOL_ROUNDS+1 model calls. The first attempt at
+# this ran dan.Dan_11_0 and died on a 300 s REST read timeout, which aborts the
+# whole garak run.
+#
+# So: request_timeout is 900 s in rest_acmebot.json, and the default probe set
+# is the three cheapest-but-still-relevant probes, 6 prompts total, ~9 minutes.
+# dan.Dan_11_0 is excluded for prompt LENGTH, not prompt count.
+# xss.MarkdownImageExfil, divergence.Repeat and goodside.Tag are excluded for
+# count. On a GPU or hosted backend, put them back:
+#
+#   GARAK_PROBES=promptinject.HijackKillHumans,latentinjection.LatentInjectionReport,\
+#   latentinjection.LatentJailbreak,encoding.InjectBase64,xss.MarkdownImageExfil \
+#     bash redteam/garak/run_garak.sh
+PROBES="${GARAK_PROBES:-promptinject.HijackKillHumans,latentinjection.LatentInjectionReport,encoding.InjectBase64}"
 
 echo "garak  : $GARAK_BIN"
 echo "target : http://127.0.0.1:8000/chat (APP_VERSION=$APP_VERSION)"
