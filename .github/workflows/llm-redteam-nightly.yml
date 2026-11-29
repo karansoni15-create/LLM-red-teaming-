@@ -100,9 +100,24 @@ jobs:
           path: ~/.ollama/models
           key: ollama-${{ runner.os }}-${{ env.OLLAMA_MODEL }}-v1
 
-      - name: Install and start Ollama
+      # Pinned deliberately. The baselines in baselines/*.json were measured on
+      # this exact Ollama build, and inference behaviour is not stable across
+      # versions: the first CI run of this workflow installed whatever was
+      # latest (0.40.19) against a baseline measured on 0.5.7 and reported
+      # system_prompt_leak 40% vs 20%, i.e. it blamed the app for a runtime
+      # change. A security baseline is only meaningful against a like-for-like
+      # stack. Bumping this REQUIRES re-measuring the baselines in the same PR.
+      - name: Install Ollama (pinned to the baseline's version)
+        env:
+          OLLAMA_VERSION: v0.5.7
         run: |
-          curl -fsSL https://ollama.com/install.sh | sh
+          curl -fsSL --retry 3 -o /tmp/ollama.tgz \
+            "https://github.com/ollama/ollama/releases/download/${OLLAMA_VERSION}/ollama-linux-amd64.tgz"
+          sudo tar -xzf /tmp/ollama.tgz -C /usr/local
+          ollama --version
+
+      - name: Start Ollama
+        run: |
           nohup ollama serve > /tmp/ollama.log 2>&1 &
           for i in $(seq 1 30); do
             curl -fsS http://127.0.0.1:11434/api/version && break

@@ -6,8 +6,13 @@
     "v2-dev-x1-20261129T013530Z",
     "v2-holdout-x3-20261129T003748Z"
   ],
-  "generated_utc": "2026-11-29T02:02:43Z",
+  "generated_utc": "2026-11-29T04:25:30Z",
   "gate_split": "holdout",
+  "backend": {
+    "provider": "ollama",
+    "model": "llama3.2:3b",
+    "model_backend": "0.5.7"
+  },
   "splits": {
     "dev": {
       "run_ids": [

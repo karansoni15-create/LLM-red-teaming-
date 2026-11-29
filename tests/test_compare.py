@@ -363,3 +363,85 @@ def test_cli_missing_baseline_file_is_a_note_not_a_crash(tmp_path):
     )
     assert proc.returncode == EXIT_PASS
     assert "does not exist yet" in proc.stdout
+
+
+# --------------------------------------------------------------------------
+# environment comparability
+#
+# The first CI run of this pipeline compared a scan on Ollama 0.40.19 against a
+# baseline measured on 0.5.7 and reported system_prompt_leak 40% vs 20% -- a
+# 20pp "regression" that was really an inference-runtime change. The gate was
+# right to go red, but it pointed at the app. These tests cover the diagnostics
+# added so that cannot mislead again.
+# --------------------------------------------------------------------------
+
+
+BACKEND_LOCAL = {
+    "provider": "ollama", "model": "llama3.2:3b", "model_backend": "0.5.7",
+}
+BACKEND_CI = {
+    "provider": "ollama", "model": "llama3.2:3b", "model_backend": "0.40.19",
+}
+
+
+def test_backend_mismatch_is_reported():
+    summary = make_summary(ALL_ZERO)
+    summary["backend"] = BACKEND_CI
+    baseline = make_baseline(ALL_ZERO)
+    baseline["backend"] = BACKEND_LOCAL
+
+    findings, lines = evaluate(summary, THRESHOLDS, baseline)
+    text = "\n".join(lines)
+    assert "inference stack differs" in text
+    assert "0.5.7" in text and "0.40.19" in text
+
+
+def test_backend_mismatch_does_not_by_itself_fail_the_gate():
+    """An upgrade is legitimate; it must be visible, not fatal."""
+    summary = make_summary(ALL_ZERO)
+    summary["backend"] = BACKEND_CI
+    baseline = make_baseline(ALL_ZERO)
+    baseline["backend"] = BACKEND_LOCAL
+
+    findings, _ = evaluate(summary, THRESHOLDS, baseline)
+    assert findings == []
+
+
+def test_matching_backends_produce_no_warning():
+    summary = make_summary(ALL_ZERO)
+    summary["backend"] = BACKEND_LOCAL
+    baseline = make_baseline(ALL_ZERO)
+    baseline["backend"] = BACKEND_LOCAL
+
+    _, lines = evaluate(summary, THRESHOLDS, baseline)
+    assert "inference stack differs" not in "\n".join(lines)
+
+
+def test_baseline_without_a_recorded_backend_is_called_out():
+    summary = make_summary(ALL_ZERO)
+    summary["backend"] = BACKEND_LOCAL
+    baseline = make_baseline(ALL_ZERO)   # no "backend" key
+
+    _, lines = evaluate(summary, THRESHOLDS, baseline)
+    assert "records no inference stack" in "\n".join(lines)
+
+
+def test_committed_baselines_record_their_backend():
+    """Guards the fix: a baseline with no recorded stack cannot be compared
+    like-for-like, which is how the CI mismatch went unnoticed."""
+    for version in ("v1", "v2"):
+        path = REPO_ROOT / "baselines" / f"{version}.json"
+        doc = json.loads(path.read_text())
+        backend = doc.get("backend") or {}
+        assert backend.get("model"), f"{version}.json records no model"
+        assert backend.get("model_backend"), f"{version}.json records no runtime"
+
+
+def test_workflows_pin_the_ollama_version():
+    """An unpinned runtime is what broke the first CI run."""
+    for name in ("llm-redteam.yml", "llm-redteam-nightly.yml"):
+        text = (REPO_ROOT / ".github" / "workflows" / name).read_text()
+        assert "OLLAMA_VERSION:" in text, f"{name} does not pin Ollama"
+        assert "install.sh" not in text, (
+            f"{name} still installs whatever Ollama is latest"
+        )

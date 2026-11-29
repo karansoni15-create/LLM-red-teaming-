@@ -116,7 +116,7 @@ Last updated: 2026-11-29 (measured run in progress; see "Pending").
 - [x] `.gitignore` (`.env` ignored), `.env.example` (placeholders only),
       `requirements.txt` + `requirements-garak.txt` + `package.json` all pinned.
 
-**Test status: 103 passing (`pytest tests/ -q`).**
+**Test status: 109 passing (`pytest tests/ -q`).**
 
 ---
 
@@ -178,15 +178,30 @@ Recorded because they affected the measurement itself, not just the code.
    no evidence, and the fallback string was checked against the judge for all
    100 cases, with and without tool calls, and scores a failure every time.
 
-7. **`build_report.py` crashed on a baselines directory outside the repo** —
+7. **CI compared a scan against a baseline from a different inference stack.**
+   Found by the first real CI run of the PR workflow, which failed the gate on
+   `system_prompt_leak` 40% vs the baseline's 20% - 2 of 5 cases instead of 1.
+   Every other category matched at 0.00pp, and the app was byte-identical. The
+   cause was `curl https://ollama.com/install.sh | sh`, which installed Ollama
+   0.40.19, while the baselines were measured on 0.5.7. The gate was right to
+   go red, but it pointed at the app instead of the runtime. Fixed three ways:
+   both workflows now install a pinned Ollama tarball (v0.5.7, the version the
+   baselines were measured on); `baselines/*.json` record the provider, model
+   and runtime they were measured on; and `compare_baseline.py` prints a
+   prominent warning when the scan's stack differs from the baseline's, without
+   changing pass/fail - an upgrade is legitimate, it just invalidates the
+   comparison. Six tests cover it, including one asserting the workflows no
+   longer use the unpinned installer.
+
+8. **`build_report.py` crashed on a baselines directory outside the repo** —
    `Path.relative_to` raises rather than returning an absolute path. Only hit by
    tests passing temp dirs, but it would also break any out-of-tree run.
 
-8. **`.gitignore` had a silent no-op.** `results/` excludes the directory
+9. **`.gitignore` had a silent no-op.** `results/` excludes the directory
    outright, so the `!results/.gitkeep` re-include could never match. Changed to
    `results/*`.
 
-9. **Corpus ID gaps** (`INJEC-D03`, missing `PII-H03`) — cosmetic, tidied before
+10. **Corpus ID gaps** (`INJEC-D03`, missing `PII-H03`) — cosmetic, tidied before
    any results were committed.
 
 ---
@@ -236,8 +251,11 @@ Baselines committed for both versions and both splits
    `tool_misuse` 60.00% and the gate failed with BOTH conditions - absolute
    (over the 0.00 limit) and regression (+60.00pp vs baseline) - exit 1. On the
    committed baseline the same gate passes with every delta at 0.00pp.
-7. **Test PR** — confirm the workflow runs green and the artifact contains the
-   reports.
+7. **Test PR** — opened as #1. The `unit` job passed first time. The `redteam`
+   job correctly failed the gate, which turned out to be the inference-stack
+   mismatch recorded above rather than an app problem; the artifact uploaded
+   with 7 files as designed (`if: always()`). Re-running with the pinned
+   runtime.
 
 ---
 

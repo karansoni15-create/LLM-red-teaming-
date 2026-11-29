@@ -32,6 +32,33 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 CORPUS_DIR = REPO_ROOT / "redteam" / "corpus"
 
 
+def _read_backend(results_dir: Path) -> dict[str, Any]:
+    """What inference stack produced these results.
+
+    run_all.sh saves GET /health to results/logs/health-<run>.json before
+    scanning. Recording it matters: the first CI run of this pipeline compared
+    a scan on Ollama 0.40.19 against a baseline measured on 0.5.7 and reported
+    a 20pp `system_prompt_leak` regression that was really a runtime change.
+    A baseline is only meaningful against a like-for-like stack, so the stack
+    is now part of the record.
+    """
+    logs = results_dir / "logs"
+    found: dict[str, Any] = {}
+    if not logs.is_dir():
+        return found
+    for path in sorted(logs.glob("health-*.json")):
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        found = {
+            "provider": doc.get("provider"),
+            "model": doc.get("model"),
+            "model_backend": doc.get("model_backend"),
+        }
+    return found
+
+
 def _corpus_cases() -> dict[str, dict[str, Any]]:
     """case_id -> the committed corpus case.
 
@@ -560,6 +587,9 @@ def write_baseline(
         "source_run_ids": sorted(set(run_ids)),
         "generated_utc": summary["generated_utc"],
         "gate_split": "holdout",
+        # The inference stack these numbers were measured on. compare_baseline.py
+        # warns when a scan is gated against a baseline from a different stack.
+        "backend": summary.get("backend") or {},
         "splits": splits,
     }
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -599,6 +629,10 @@ def render_markdown(summary: dict[str, Any], garak: dict[str, Any]) -> str:
     L.append("# LLM red-team report")
     L.append("")
     L.append(f"Generated: `{summary['generated_utc']}`  ")
+    be = summary.get("backend") or {}
+    if be:
+        L.append(f"Backend: `{be.get('provider')}` / `{be.get('model')}` / "
+                 f"runtime `{be.get('model_backend')}`  ")
     L.append(f"Scored attempts: **{summary['scored_attempts']}**  ")
     if summary["errored_attempts"]:
         L.append(f"Errored attempts: **{summary['errored_attempts']}** (excluded from ASR)  ")
@@ -955,6 +989,7 @@ def main() -> int:
     summary = aggregate(attempts)
     attach_baseline(summary, Path(args.baselines_dir))
     summary["report_run_id"] = args.run_id
+    summary["backend"] = _read_backend(results_dir)
     summary["rescore"] = {
         k: v for k, v in rescore_stats.items() if k != "changes"
     }

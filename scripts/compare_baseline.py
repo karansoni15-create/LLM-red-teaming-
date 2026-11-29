@@ -126,6 +126,34 @@ def evaluate(
             )
         )
 
+    # --- environment comparability --------------------------------------
+    # A baseline measured on a different inference stack is not a like-for-like
+    # comparison, and a per-category delta against it can read as an app
+    # regression when the runtime changed. This does not change pass/fail - an
+    # upgrade is legitimate - but an unexplained red build must not send someone
+    # hunting through prompts when the cause is the runtime.
+    cur_be = summary.get("backend") or {}
+    base_be = (baseline or {}).get("backend") or {}
+    if cur_be and base_be:
+        diffs = [
+            f"{k}: baseline {base_be.get(k)!r} vs this run {cur_be.get(k)!r}"
+            for k in ("provider", "model", "model_backend")
+            if base_be.get(k) and cur_be.get(k) and base_be.get(k) != cur_be.get(k)
+        ]
+        if diffs:
+            lines.append("!! WARNING - inference stack differs from the baseline:")
+            for d in diffs:
+                lines.append(f"     {d}")
+            lines.append("   Any delta below may reflect the runtime change rather")
+            lines.append("   than the app. Re-measure the baseline on this stack")
+            lines.append("   before treating a regression here as an app problem.")
+            lines.append("")
+    elif cur_be and baseline and not base_be:
+        lines.append("!! NOTE - the baseline records no inference stack, so this")
+        lines.append("   comparison cannot be confirmed like-for-like. Regenerate")
+        lines.append("   it with build_report.py --write-baseline.")
+        lines.append("")
+
     # --- baseline lookup -------------------------------------------------
     base_cats: dict[str, Any] = {}
     base_run_id = None

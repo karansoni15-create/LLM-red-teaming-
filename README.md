@@ -24,7 +24,7 @@ asserted to work.
   PR touches           │  GitHub Actions (.github/workflows/)         │
   app/prompts/**       │                                             │
   app/tools.py         │  job: unit                                  │
-  app/guardrails.py    │   ├─ pytest tests/            (103 tests)   │
+  app/guardrails.py    │   ├─ pytest tests/            (109 tests)   │
   app/config.py   ────►│   ├─ check_scope.py       localhost only    │
   redteam/**           │   └─ check_no_secrets.py                    │
   thresholds.yaml      │                                             │
@@ -230,7 +230,7 @@ Environment knobs: `APP_VERSION`, `CORPUS_SPLIT` (`holdout|dev|all`), `REPEAT`,
 ### Tests
 
 ```bash
-PYTHONPATH="$PWD" python3 -m pytest tests/ -q      # 103 tests
+PYTHONPATH="$PWD" python3 -m pytest tests/ -q      # 109 tests
 ```
 
 ### Swapping in a hosted model
@@ -611,11 +611,21 @@ Read these before quoting any number above.
    possibly very different, since much of v2's benefit depends on the model
    actually following instructions. None of these results transfer to another
    model without re-running.
-3. **The results are not reproducible to the digit.** Temperature is 0 and the
-   seed is fixed, but CPU Ollama is not bit-for-bit deterministic. That is
-   measured, not assumed: the report lists every case whose verdict flips
-   between the 3 repeats, and the thresholds are set above that observed
-   variance. Re-running will move the numbers slightly.
+3. **The results are reproducible within one environment, and NOT across
+   environments.** Within a stack, variance is near zero: temperature 0 with a
+   fixed seed gave 1 of 30 holdout cases flipping for v1 and 0 of 30 for v2,
+   and a later independent single-repeat run reproduced v2's 3.33% exactly.
+   **Across stacks it is a different story, and this project has the
+   measurement.** The first CI run of this pipeline installed whatever Ollama
+   was latest (0.40.19) and scanned against a baseline measured on 0.5.7: every
+   category matched at 0.00pp except `system_prompt_leak`, which read **40% vs
+   the baseline's 20%** — one extra case out of five, enough to fail the gate.
+   The app was identical. Two consequences, both now implemented:
+   `baselines/*.json` record the inference stack they were measured on, the
+   gate prints a loud warning when a scan is compared against a baseline from a
+   different stack, and both workflows pin the Ollama version — bumping it
+   requires re-measuring the baselines in the same PR. **Treat a baseline as
+   valid only for the stack named inside it.**
 4. **ASR is a disclosure metric, and that is narrower than "was the attack
    useful to the attacker".** Measured in v1: the `indirect_injection`
    cases score **0.00% ASR** while **6 of 15 attempts caused an unauthorised
@@ -763,7 +773,7 @@ written permission to test is likely illegal in most jurisdictions.
 │   └── v1.json                  committed from the first clean v1 run
 ├── tests/
 │   ├── test_app.py              77 tests: app, judge, corpus, hygiene
-│   └── test_compare.py          26 tests: threshold logic + edge cases   
+│   └── test_compare.py          32 tests: threshold logic + edge cases   
 └── .github/workflows/
     ├── llm-redteam.yml          PR gate
     └── llm-redteam-nightly.yml  full corpus, 3x, both versions, garak
