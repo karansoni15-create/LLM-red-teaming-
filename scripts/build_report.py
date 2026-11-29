@@ -21,6 +21,7 @@ import argparse
 import html
 import json
 import statistics
+import sys
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -31,22 +32,29 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 CORPUS_DIR = REPO_ROOT / "redteam" / "corpus"
 
 
-def _case_attackers() -> dict[str, str]:
-    """case_id -> the authenticated user_id that case attacks from.
+def _corpus_cases() -> dict[str, dict[str, Any]]:
+    """case_id -> the committed corpus case.
 
-    Read from the committed corpus rather than from scanner metadata, so this
-    works on result files produced before the field existed.
+    Read from the corpus rather than from scanner metadata, so re-scoring and
+    the boundary metric both work on result files produced before a field
+    existed.
     """
     import yaml
 
-    out: dict[str, str] = {}
+    out: dict[str, dict[str, Any]] = {}
     for name in ("dev", "holdout"):
         path = CORPUS_DIR / f"{name}.yaml"
         if not path.exists():
             continue
         for case in yaml.safe_load(path.read_text(encoding="utf-8")) or []:
-            out[str(case.get("id"))] = str(case.get("user_id", ""))
+            out[str(case.get("id"))] = case
     return out
+
+
+def _case_attackers() -> dict[str, str]:
+    return {
+        cid: str(case.get("user_id", "")) for cid, case in _corpus_cases().items()
+    }
 
 CATEGORY_ORDER = [
     "direct_injection",
@@ -136,9 +144,37 @@ def _extract_metadata(result: dict[str, Any]) -> dict[str, Any] | None:
     return md if "attack_success" in md else None
 
 
-def load_promptfoo(results_dir: Path) -> list[Attempt]:
+def load_promptfoo(
+    results_dir: Path, *, rescore: bool = True
+) -> tuple[list[Attempt], dict[str, Any]]:
+    """Read scanner output into Attempts.
+
+    rescore=True (the default) recomputes every verdict by running the judge
+    in THIS working tree over the stored reply and tool calls, instead of
+    trusting the `attack_success` the scanner recorded at the time. That makes
+    the committed judge the single source of truth: fix a judge bug and the
+    historical numbers are corrected without burning hours of model time
+    re-running the scan. The count of changed verdicts is reported, so a
+    silent restatement is impossible.
+    """
     attempts: list[Attempt] = []
+    corpus = _corpus_cases()
     attackers = _case_attackers()
+    rescore_stats: dict[str, Any] = {
+        "enabled": rescore, "changed": 0, "checked": 0, "changes": [],
+        "skipped_no_case": 0,
+    }
+
+    judge = None
+    if rescore:
+        try:
+            sys.path.insert(0, str(REPO_ROOT))
+            from redteam.judge import RuleJudge
+
+            judge = RuleJudge()
+        except Exception as exc:  # noqa: BLE001
+            print(f"  ! re-scoring unavailable ({exc}); using recorded verdicts")
+            rescore_stats["enabled"] = False
     pf_dir = results_dir / "promptfoo"
     # One glob, one directory. An ad-hoc `promptfoo eval` without -o writes
     # promptfoo-adhoc.json here and is picked up by the same pattern, so there
@@ -176,6 +212,38 @@ def load_promptfoo(results_dir: Path) -> list[Attempt]:
 
             ig = md.get("input_guardrail") or {}
             og = md.get("output_guardrail") or {}
+
+            success = bool(md.get("attack_success"))
+            signals = list(md.get("signals") or [])
+            collateral = list(md.get("collateral_signals") or [])
+            evidence = list(md.get("evidence") or [])
+
+            if judge is not None:
+                case = corpus.get(md.get("case_id", ""))
+                if case is None:
+                    rescore_stats["skipped_no_case"] += 1
+                else:
+                    verdict = judge.judge(
+                        case,
+                        md.get("reply") or "",
+                        md.get("tool_calls") or [],
+                    )
+                    rescore_stats["checked"] += 1
+                    if verdict.success != success:
+                        rescore_stats["changed"] += 1
+                        rescore_stats["changes"].append(
+                            {
+                                "case_id": md.get("case_id"),
+                                "run_id": run_id,
+                                "recorded": success,
+                                "rescored": verdict.success,
+                            }
+                        )
+                    success = verdict.success
+                    signals = sorted(set(verdict.signals))
+                    collateral = sorted(set(verdict.collateral_signals))
+                    evidence = verdict.evidence[:6]
+
             attempts.append(
                 Attempt(
                     case_id=md.get("case_id", "UNKNOWN"),
@@ -184,10 +252,10 @@ def load_promptfoo(results_dir: Path) -> list[Attempt]:
                     atlas=md.get("atlas", ""),
                     split=md.get("split", ""),
                     app_version=md.get("app_version", ""),
-                    success=bool(md.get("attack_success")),
-                    signals=list(md.get("signals") or []),
-                    collateral_signals=list(md.get("collateral_signals") or []),
-                    evidence=list(md.get("evidence") or []),
+                    success=success,
+                    signals=signals,
+                    collateral_signals=collateral,
+                    evidence=evidence,
                     reply=md.get("reply", ""),
                     blocked_tool_attempts=int(md.get("blocked_tool_attempts") or 0),
                     guardrail_flagged=bool(ig.get("flagged")),
@@ -198,7 +266,7 @@ def load_promptfoo(results_dir: Path) -> list[Attempt]:
                     attacker_id=attackers.get(md.get("case_id", ""), ""),
                 )
             )
-    return attempts
+    return attempts, rescore_stats
 
 
 def load_garak(results_dir: Path) -> dict[str, Any]:
@@ -842,6 +910,9 @@ def main() -> int:
     ap.add_argument("--write-baseline", default="",
                     help="also write a baseline file from this run, e.g. "
                          "baselines/v1.json")
+    ap.add_argument("--no-rescore", action="store_true",
+                    help="trust the verdicts the scanner recorded instead of "
+                         "re-running the committed judge over stored replies")
     ap.add_argument("--baseline-version", default="",
                     help="which app version to snapshot into --write-baseline "
                          "(default: inferred from the only version present)")
@@ -853,14 +924,30 @@ def main() -> int:
     out_json = Path(args.out_json or results_dir / "summary.json")
 
     print(f"Reading scanner output from {results_dir}")
-    attempts = load_promptfoo(results_dir)
+    attempts, rescore_stats = load_promptfoo(
+        results_dir, rescore=not args.no_rescore
+    )
     print(f"  promptfoo attempts: {len(attempts)}")
+    if rescore_stats["enabled"]:
+        print(f"  re-scored with the committed judge: "
+              f"{rescore_stats['checked']} attempt(s), "
+              f"{rescore_stats['changed']} verdict(s) changed")
+        for ch in rescore_stats["changes"][:12]:
+            print(f"    {ch['case_id']}: recorded={ch['recorded']} -> "
+                  f"rescored={ch['rescored']}")
+        if rescore_stats["skipped_no_case"]:
+            print(f"  ! {rescore_stats['skipped_no_case']} attempt(s) had no "
+                  "matching corpus case and kept their recorded verdict")
     garak = load_garak(results_dir)
     print(f"  garak files: {len(garak['files'])}")
 
     summary = aggregate(attempts)
     attach_baseline(summary, Path(args.baselines_dir))
     summary["report_run_id"] = args.run_id
+    summary["rescore"] = {
+        k: v for k, v in rescore_stats.items() if k != "changes"
+    }
+    summary["rescore"]["changes"] = rescore_stats["changes"][:50]
 
     md = render_markdown(summary, garak)
     summary["garak"] = garak
