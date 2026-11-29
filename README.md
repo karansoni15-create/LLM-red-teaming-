@@ -317,12 +317,23 @@ and only the absolute limits would apply.
 
 ### Fork safety
 
-The workflow uses `pull_request`, never `pull_request_target`, so fork code runs
-without access to repository secrets. `permissions: contents: read`. The
-hosted-key step is additionally guarded on
-`github.event.pull_request.head.repo.full_name == github.repository`, and the
-key is masked and written only to `$GITHUB_ENV` — never echoed, never put on a
-command line, never written into the report.
+The workflow uses `pull_request`, never `pull_request_target`. That is the whole
+ballgame: `pull_request` runs the PR's merge commit **without** repository
+secrets when the PR comes from a fork, whereas `pull_request_target` would hand
+fork-authored code both our secrets and a write token.
+
+Beyond that:
+
+- `permissions: contents: read` — even a compromised step cannot push, comment,
+  or alter the repo.
+- The only secret reference in either workflow is `secrets.LLM_API_KEY`, scoped
+  to the single step that runs the scan. It is not written to `$GITHUB_ENV`, so
+  it never persists into the wider job environment, and it is never echoed or
+  placed on a command line. For a fork PR it resolves to an empty string.
+- The default path uses a **local** model, so the normal run needs no secret at
+  all.
+- `scripts/check_no_secrets.py` runs in CI and fails the build on any real
+  provider key format or a tracked `.env`.
 
 ### Nightly
 

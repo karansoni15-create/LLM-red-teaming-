@@ -123,7 +123,9 @@ jobs:
           LLM_TEMPERATURE: '0'
           LLM_SEED: '42'
           LLM_NUM_PREDICT: '192'
-          GARAK_BIN: ${{ github.workspace }}/../.local/garak-venv/bin/garak
+          # No GARAK_BIN override: run_garak.sh already looks in
+          # $HOME/.local/garak-venv, which is where the install step puts it.
+          # (github.workspace/../.local is NOT $HOME/.local on a runner.)
         run: ./scripts/run_all.sh
 
       - name: Upload full results

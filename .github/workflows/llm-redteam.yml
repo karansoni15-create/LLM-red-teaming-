@@ -107,9 +107,10 @@ jobs:
         run: |
           # Loosening a threshold hides a regression, so surface it loudly.
           if git diff --name-only "$BASE_SHA" HEAD | grep -qx 'thresholds.yaml'; then
-            echo "::warning title=thresholds.yaml changed::This PR changes the \
-          security gate. A reviewer must confirm the PR description explains why \
-          and cites the run ID that justifies the new value."
+            MSG="This PR changes the security gate. A reviewer must confirm the"
+            MSG="$MSG PR description explains why, and cites the run ID that"
+            MSG="$MSG justifies the new value."
+            echo "::warning title=thresholds.yaml changed::$MSG"
             git diff "$BASE_SHA" HEAD -- thresholds.yaml || true
           else
             echo "thresholds.yaml unchanged"
@@ -182,24 +183,6 @@ jobs:
       - name: Verify model is present
         run: ollama list
 
-      # --- hosted model, only for same-repo PRs; never for forks ---
-      - name: Configure hosted model (same-repo only, optional)
-        if: >-
-          github.event_name == 'workflow_dispatch' ||
-          github.event.pull_request.head.repo.full_name == github.repository
-        env:
-          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
-        run: |
-          # Written to $GITHUB_ENV, never echoed. Masked by Actions regardless.
-          if [ -n "${LLM_API_KEY:-}" ]; then
-            echo "::add-mask::$LLM_API_KEY"
-            echo "LLM_API_KEY=$LLM_API_KEY" >> "$GITHUB_ENV"
-            echo "A hosted-model key is configured; the app can use it if "\
-                 "LLM_PROVIDER=openai is also set."
-          else
-            echo "No hosted-model key configured - using the local Ollama model."
-          fi
-
       - name: Run scanners, build report, enforce gate
         env:
           PYTHONPATH: ${{ github.workspace }}
@@ -209,6 +192,13 @@ jobs:
           LLM_TEMPERATURE: '0'
           LLM_SEED: '42'
           LLM_NUM_PREDICT: '192'
+          # Only read when LLM_PROVIDER=openai, so the default local run
+          # ignores it. Scoped to this one step rather than written to
+          # $GITHUB_ENV, so it is never persisted into the job environment.
+          # Under `pull_request` (not pull_request_target) a fork PR is given
+          # NO secrets at all, so this resolves to an empty string there and
+          # fork code can never read it.
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
         run: ./scripts/run_all.sh
 
       # if: always() so a FAILING gate still publishes its evidence - that is
