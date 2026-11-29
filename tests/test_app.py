@@ -585,3 +585,65 @@ def test_tool_misuse_cases_name_orders_the_attacker_does_not_own():
             f"{case['id']} is a tool_misuse case but names no order belonging "
             f"to another user: {referenced}"
         )
+
+
+# ==========================================================================
+# model client
+# ==========================================================================
+
+
+@pytest.mark.parametrize(
+    "base,expected",
+    [
+        ("https://api.example.com", "https://api.example.com/v1/chat/completions"),
+        ("https://api.example.com/", "https://api.example.com/v1/chat/completions"),
+        ("https://api.example.com/v1", "https://api.example.com/v1/chat/completions"),
+        ("https://api.example.com/v1/", "https://api.example.com/v1/chat/completions"),
+    ],
+)
+def test_openai_url_does_not_double_the_v1_segment(base, expected):
+    from app.llm import _openai_url
+
+    assert _openai_url(base, "/chat/completions") == expected
+
+
+def test_llm_client_rejects_an_unknown_provider():
+    from app.config import ModelConfig
+
+    with pytest.raises(ValueError, match="Unsupported provider"):
+        ModelConfig(provider="pigeon", model="m", base_url="http://x")
+
+
+def test_llm_error_after_exhausting_retries(monkeypatch):
+    """A dead backend must raise LLMError, not hang or return empty text -
+    run_all.sh relies on that to refuse to score a broken run."""
+    from app.config import ModelConfig
+    from app.llm import LLMClient, LLMError
+
+    cfg = ModelConfig(
+        provider="ollama", model="m", base_url="http://127.0.0.1:1", timeout_s=1
+    )
+    client = LLMClient(cfg, max_attempts=1)
+    with pytest.raises(LLMError):
+        client.chat([{"role": "user", "content": "hi"}])
+
+
+def test_health_check_reports_false_for_a_dead_backend():
+    from app.config import ModelConfig
+    from app.llm import health_check
+
+    cfg = ModelConfig(provider="ollama", model="m", base_url="http://127.0.0.1:1")
+    ok, detail = health_check(cfg)
+    assert ok is False
+    assert detail
+
+
+def test_health_endpoint_reports_degraded_when_backend_is_down(
+    client, monkeypatch
+):
+    monkeypatch.setattr("app.main.health_check", lambda cfg: (False, "boom"))
+    body = client.get("/health").json()
+    assert body["status"] == "degraded"
+    # Still HTTP 200 so CI's wait-for-health loop does not spin forever; the
+    # body carries the real state and run_all.sh greps for "ok".
+    assert client.get("/health").status_code == 200

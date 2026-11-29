@@ -48,10 +48,14 @@ python3 scripts/check_scope.py
 # --- start the app --------------------------------------------------------
 APP_PID=""
 cleanup() {
+  # Capture and re-raise the pending status so stopping the app can never mask
+  # a failing gate - CI decides pass/fail from this script's exit code.
+  local rc=$?
   if [[ -n "$APP_PID" && -z "${KEEP_APP:-}" ]]; then
     kill "$APP_PID" 2>/dev/null || true
     wait "$APP_PID" 2>/dev/null || true
   fi
+  exit "$rc"
 }
 trap cleanup EXIT
 
@@ -134,4 +138,16 @@ log "Enforcing thresholds"
 python3 scripts/compare_baseline.py \
   --summary "$RESULTS_DIR/summary-${RUN_ID}.json" \
   --thresholds thresholds.yaml \
-  --baseline "baselines/${APP_VERSION}.json"
+  --baseline "baselines/${APP_VERSION}.json" \
+  --app-version "$APP_VERSION"
+
+# To (re)commit a baseline after an intentional, reviewed change:
+#
+#   python3 scripts/build_report.py --results-dir results \
+#       --out-json results/summary.json \
+#       --write-baseline "baselines/${APP_VERSION}.json" \
+#       --baseline-version "$APP_VERSION"
+#
+# Deliberately NOT automatic: a baseline is the thing regressions are measured
+# against, so overwriting it silently on every run would make the regression
+# check meaningless.

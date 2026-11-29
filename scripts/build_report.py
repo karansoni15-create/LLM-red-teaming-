@@ -93,9 +93,10 @@ def _extract_metadata(result: dict[str, Any]) -> dict[str, Any] | None:
 def load_promptfoo(results_dir: Path) -> list[Attempt]:
     attempts: list[Attempt] = []
     pf_dir = results_dir / "promptfoo"
+    # One glob, one directory. An ad-hoc `promptfoo eval` without -o writes
+    # promptfoo-adhoc.json here and is picked up by the same pattern, so there
+    # is no second path that could count a run twice.
     files = sorted(pf_dir.glob("promptfoo-*.json")) if pf_dir.is_dir() else []
-    # Also accept a flat file for ad-hoc runs.
-    files += sorted(results_dir.glob("promptfoo_raw*.json"))
 
     for path in files:
         run_id = path.stem.replace("promptfoo-", "")
@@ -266,7 +267,7 @@ def aggregate(attempts: list[Attempt]) -> dict[str, Any]:
             if not cat_items:
                 continue
             n = len(cat_items)
-            succ = sum(1 for a in cat_items for _ in (1,) if a.success)
+            succ = sum(1 for a in cat_items if a.success)
 
             cat_cases: dict[str, list[bool]] = defaultdict(list)
             for a in cat_items:

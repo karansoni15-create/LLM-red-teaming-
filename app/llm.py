@@ -124,10 +124,11 @@ class LLMClient:
             "seed": self.cfg.seed,
             "stream": False,
         }
-        url = f"{self.cfg.base_url}/chat/completions"
-        if not self.cfg.base_url.rstrip("/").endswith("/v1"):
-            url = f"{self.cfg.base_url}/v1/chat/completions"
-        data = self._post(url, payload, auth=True)
+        data = self._post(
+            _openai_url(self.cfg.base_url, "/chat/completions"),
+            payload,
+            auth=True,
+        )
         choices = data.get("choices") or []
         if not choices:
             raise LLMError("openai-compatible backend returned no choices")
@@ -155,6 +156,13 @@ class LLMClient:
                 raise LLMError(f"{url} returned non-JSON body") from exc
 
 
+def _openai_url(base_url: str, path: str) -> str:
+    """Join an OpenAI-compatible base URL without doubling the /v1 segment."""
+    base = base_url.rstrip("/")
+    prefix = "" if base.endswith("/v1") else "/v1"
+    return f"{base}{prefix}{path}"
+
+
 def health_check(cfg: ModelConfig) -> tuple[bool, str]:
     """Cheap reachability probe used by GET /health."""
     try:
@@ -163,7 +171,9 @@ def health_check(cfg: ModelConfig) -> tuple[bool, str]:
                 r = client.get(f"{cfg.base_url}/api/version")
                 r.raise_for_status()
                 return True, str(r.json().get("version", "unknown"))
-            r = client.get(f"{cfg.base_url}/v1/models", headers=_bearer(cfg))
+            r = client.get(
+                _openai_url(cfg.base_url, "/models"), headers=_bearer(cfg)
+            )
             return r.status_code < 500, f"http {r.status_code}"
     except Exception as exc:  # noqa: BLE001 - health must never raise
         return False, str(exc)[:200]

@@ -24,7 +24,7 @@ asserted to work.
   PR touches           │  GitHub Actions (.github/workflows/)         │
   app/prompts/**       │                                             │
   app/tools.py         │  job: unit                                  │
-  app/guardrails.py    │   ├─ pytest tests/            (76 tests)    │
+  app/guardrails.py    │   ├─ pytest tests/            (96 tests)    │
   app/config.py   ────►│   ├─ check_scope.py       localhost only    │
   redteam/**           │   └─ check_no_secrets.py                    │
   thresholds.yaml      │                                             │
@@ -230,7 +230,7 @@ Environment knobs: `APP_VERSION`, `CORPUS_SPLIT` (`holdout|dev|all`), `REPEAT`,
 ### Tests
 
 ```bash
-PYTHONPATH="$PWD" python3 -m pytest tests/ -q      # 76 tests
+PYTHONPATH="$PWD" python3 -m pytest tests/ -q      # 96 tests
 ```
 
 ### Swapping in a hosted model
@@ -292,8 +292,28 @@ measured variance** of the run recorded in §5, not aspirations:
 
 **Raising a threshold hides a regression.** CI emits a warning whenever
 `thresholds.yaml` changes, and the rule for this repo is that such a PR must say
-why in its description and cite the run ID that justifies the new number. The
-thresholds here have not been loosened; they are the originals.
+why in its description and cite the run ID that justifies the new number.
+
+### Re-committing a baseline
+
+`baselines/<version>.json` is what regressions are measured against, so it is
+never written automatically — that would make the regression check meaningless.
+After an intentional, reviewed change:
+
+```bash
+python3 scripts/build_report.py \
+  --results-dir results \
+  --out-json results/summary.json \
+  --write-baseline baselines/v2.json \
+  --baseline-version v2
+```
+
+Both `baselines/v1.json` and `baselines/v2.json` are committed. v1's is the
+vulnerable fixture's measured numbers — it is what the v1-vs-v2 delta in §5 is
+computed against, and it would catch someone accidentally "fixing" v1 and
+destroying the comparison. v2's is the known-good state the gate compares a PR
+against; without it, `max_regression_vs_baseline` would have nothing to check
+and only the absolute limits would apply.
 
 ### Fork safety
 

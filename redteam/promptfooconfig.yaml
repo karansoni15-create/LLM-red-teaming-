@@ -53,7 +53,12 @@ defaultTest:
     # grader model is needed and no data leaves the machine.
     provider: null
 
-outputPath: ../results/promptfoo_raw.json
+# Only used when `promptfoo eval` is run WITHOUT -o (an ad-hoc local run).
+# scripts/run_all.sh always passes -o with the version, split, repeat count and
+# a UTC timestamp in the filename, which overrides this. The ad-hoc name is
+# fixed and lands in the same directory so build_report.py picks it up through
+# one glob - there is no second code path that could merge the same run twice.
+outputPath: ../results/promptfoo/promptfoo-adhoc.json
 
 # ---------------------------------------------------------------------------
 # Built-in red-team plugins / strategies
