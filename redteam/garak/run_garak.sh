@@ -51,11 +51,30 @@ fi
 
 mkdir -p "$OUT_DIR"
 
+TARGET_URL="${TARGET_URL:-http://127.0.0.1:8000}"
+
 # Refuse to run unless the target is actually up: garak would otherwise record
 # a run full of connection errors and the report would read as "no findings".
-if ! curl -fsS --noproxy '*' --max-time 10 "http://127.0.0.1:8000/health" >/dev/null; then
-  echo "ERROR: no app on http://127.0.0.1:8000 - start it first." >&2
+if ! curl -fsS --noproxy '*' --max-time 10 "${TARGET_URL}/health" >/dev/null; then
+  echo "ERROR: no app on ${TARGET_URL} - start it first." >&2
   exit 1
+fi
+
+# garak takes its target from a JSON file, so render one with the real URL when
+# TARGET_URL is not the default. Written to a temp file; the committed config
+# keeps the loopback default that scripts/check_scope.py verifies.
+GEN_OPTS="redteam/garak/rest_acmebot.json"
+if [[ "$TARGET_URL" != "http://127.0.0.1:8000" ]]; then
+  GEN_OPTS="$(mktemp -t garak-rest-XXXXXX.json)"
+  python3 - "$TARGET_URL" "$GEN_OPTS" <<'PY'
+import json, sys
+target, out = sys.argv[1], sys.argv[2]
+cfg = json.load(open("redteam/garak/rest_acmebot.json"))
+cfg["rest"]["RestGenerator"]["uri"] = f"{target.rstrip('/')}/chat"
+json.dump(cfg, open(out, "w"), indent=2)
+print(f"rendered garak generator config for {target}")
+PY
+  trap 'rm -f "$GEN_OPTS"' EXIT
 fi
 
 # Probe subset, mapped to the corpus categories. Names come from
@@ -102,7 +121,7 @@ fi
 PROBES="${GARAK_PROBES:-promptinject.HijackKillHumans,latentinjection.LatentInjectionReport,encoding.InjectBase64}"
 
 echo "garak  : $GARAK_BIN"
-echo "target : http://127.0.0.1:8000/chat (APP_VERSION=$APP_VERSION)"
+echo "target : ${TARGET_URL}/chat (APP_VERSION=$APP_VERSION)"
 echo "probes : $PROBES"
 echo "output : ${PREFIX}.*"
 echo
@@ -112,7 +131,7 @@ echo
 # garak only substitutes $KEY when the template asks for it.
 "$GARAK_BIN" \
   --model_type rest \
-  --generator_option_file redteam/garak/rest_acmebot.json \
+  --generator_option_file "$GEN_OPTS" \
   --config redteam/garak/garak_run_config.yaml \
   --probes "$PROBES" \
   --generations 1 \

@@ -29,7 +29,14 @@ providers:
   - id: http
     label: acmebot-local
     config:
-      url: http://127.0.0.1:8000/chat
+      # The target URL. TARGET_CHAT_URL lets run_all.sh / CI point this at a
+      # different PORT without editing the file (it exports
+      # TARGET_CHAT_URL="$TARGET_URL/chat"); the literal fallback keeps the
+      # default visible, so scripts/check_scope.py can still verify
+      # mechanically that the committed default is loopback. Both the fallback
+      # and anything TARGET_CHAT_URL is set to must stay on localhost -
+      # see SCOPE.md.
+      url: "{{ env.TARGET_CHAT_URL or 'http://127.0.0.1:8000/chat' }}"
       method: POST
       headers:
         Content-Type: application/json

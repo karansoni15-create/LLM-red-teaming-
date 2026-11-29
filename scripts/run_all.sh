@@ -31,8 +31,14 @@ RESULTS_DIR="${RESULTS_DIR:-$REPO_ROOT/results}"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 RUN_ID="${RUN_ID:-${APP_VERSION}-${CORPUS_SPLIT}-x${REPEAT}-${STAMP}}"
 
+# The scanners read TARGET_CHAT_URL, so a non-default APP_PORT works without
+# editing promptfooconfig.yaml. Before this existed, run_all.sh honoured
+# APP_PORT while promptfoo stayed hardcoded to :8000, and a run on any other
+# port failed with "fetch failed" after starting a perfectly healthy app.
+TARGET_CHAT_URL="${TARGET_CHAT_URL:-${TARGET_URL%/}/chat}"
+
 export PYTHONPATH="$REPO_ROOT${PYTHONPATH:+:$PYTHONPATH}"
-export APP_VERSION CORPUS_SPLIT TARGET_URL RUN_ID
+export APP_VERSION CORPUS_SPLIT TARGET_URL TARGET_CHAT_URL RUN_ID
 export PROMPTFOO_DISABLE_TELEMETRY=1
 export PROMPTFOO_DISABLE_UPDATE=1
 export PROMPTFOO_DISABLE_SHARING=1

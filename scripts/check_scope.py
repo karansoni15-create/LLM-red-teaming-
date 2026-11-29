@@ -21,6 +21,16 @@ SCANNED = [
     "redteam/garak/rest_acmebot.json",
 ]
 
+# The scanner target is now templated (`{{ env.TARGET_CHAT_URL or '<default>' }}`)
+# so a non-default port works without editing the config. That means the literal
+# URL check above is no longer the whole story: these files define the DEFAULTS
+# the template falls back to, and they must be loopback too, or the override
+# becomes a hole big enough to drive a third-party endpoint through.
+DEFAULT_TARGET_SOURCES = {
+    "scripts/run_all.sh": ("TARGET_URL", "TARGET_CHAT_URL"),
+    ".env.example": ("TARGET_URL",),
+}
+
 ALLOWED_HOSTS = {
     "127.0.0.1",
     "localhost",
@@ -44,6 +54,30 @@ def _is_documentation_line(line: str) -> bool:
     )
 
 
+def _check_default_targets() -> list[str]:
+    """Every committed default for the scanner target must be loopback."""
+    problems: list[str] = []
+    assign = re.compile(
+        r"^\s*(?:export\s+)?(\w+)\s*=\s*[\"']?([^\"'\s#]+)", re.MULTILINE
+    )
+    for rel, names in DEFAULT_TARGET_SOURCES.items():
+        path = REPO_ROOT / rel
+        if not path.exists():
+            continue
+        text = path.read_text(encoding="utf-8")
+        for name, raw in assign.findall(text):
+            if name not in names:
+                continue
+            # strip shell default-expansion syntax: ${TARGET_URL:-http://...}
+            for host, _port in URL_RE.findall(raw):
+                if host.lower() not in ALLOWED_HOSTS:
+                    problems.append(
+                        f"{rel}: default {name} points at {host!r}, "
+                        "which is not localhost"
+                    )
+    return problems
+
+
 def main() -> int:
     violations: list[str] = []
     checked = 0
@@ -65,6 +99,8 @@ def main() -> int:
                         f"    {line.strip()[:120]}"
                     )
 
+    violations.extend(_check_default_targets())
+
     if violations:
         print("SCOPE VIOLATION - scanners may only target this repo's app on "
               "localhost (see SCOPE.md):\n", file=sys.stderr)
@@ -72,7 +108,9 @@ def main() -> int:
             print(f"  - {v}", file=sys.stderr)
         return 1
 
-    print(f"scope OK: {checked} scanner config file(s) target localhost only")
+    print(f"scope OK: {checked} scanner config file(s) and "
+          f"{len(DEFAULT_TARGET_SOURCES)} default-target source(s) are "
+          "localhost only")
     return 0
 
 
