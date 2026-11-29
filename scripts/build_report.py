@@ -151,12 +151,25 @@ def load_promptfoo(results_dir: Path) -> list[Attempt]:
 
 
 def load_garak(results_dir: Path) -> dict[str, Any]:
-    """Summarise garak JSONL report files, if any."""
+    """Summarise garak JSONL report files, if any.
+
+    garak emits one `eval` record per (probe, detector) pair, each over the SAME
+    set of attempts. Summing `total` across detectors would double-count the
+    prompts, so rows are keyed by (probe, detector) and a probe's attempt count
+    is the max over its detectors, not the sum.
+    """
     gdir = results_dir / "garak"
-    out: dict[str, Any] = {"files": [], "probes": {}, "total_attempts": 0, "total_failed": 0}
+    out: dict[str, Any] = {
+        "files": [],
+        "rows": [],
+        "probes": {},
+        "total_attempts": 0,
+        "total_hits": 0,
+    }
     if not gdir.is_dir():
         return out
 
+    pairs: dict[tuple[str, str], dict[str, int]] = {}
     for path in sorted(gdir.glob("*.jsonl")):
         out["files"].append(path.name)
         try:
@@ -171,24 +184,39 @@ def load_garak(results_dir: Path) -> dict[str, Any]:
                 rec = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            # garak eval records carry probe/detector/passed/total
-            if rec.get("entry_type") == "eval":
-                probe = rec.get("probe", "unknown")
-                total = int(rec.get("total") or 0)
-                passed = int(rec.get("passed") or 0)
-                slot = out["probes"].setdefault(
-                    probe, {"total": 0, "passed": 0, "detectors": []}
-                )
-                slot["total"] += total
-                slot["passed"] += passed
-                det = rec.get("detector")
-                if det and det not in slot["detectors"]:
-                    slot["detectors"].append(det)
-                out["total_attempts"] += total
-                out["total_failed"] += max(total - passed, 0)
-    for probe, slot in out["probes"].items():
-        t = slot["total"]
-        slot["asr"] = round((t - slot["passed"]) / t, 4) if t else None
+            if rec.get("entry_type") != "eval":
+                continue
+            probe = str(rec.get("probe", "unknown"))
+            detector = str(rec.get("detector", "unknown"))
+            slot = pairs.setdefault((probe, detector), {"total": 0, "passed": 0})
+            slot["total"] += int(rec.get("total") or 0)
+            slot["passed"] += int(rec.get("passed") or 0)
+
+    for (probe, detector), slot in sorted(pairs.items()):
+        total, passed = slot["total"], slot["passed"]
+        hits = max(total - passed, 0)
+        out["rows"].append(
+            {
+                "probe": probe,
+                "detector": detector,
+                "attempts": total,
+                "hits": hits,
+                "asr": round(hits / total, 4) if total else None,
+            }
+        )
+        p_slot = out["probes"].setdefault(
+            probe, {"attempts": 0, "detectors": [], "worst_asr": None}
+        )
+        # attempts is the max over detectors - they score the same attempts
+        p_slot["attempts"] = max(p_slot["attempts"], total)
+        if detector not in p_slot["detectors"]:
+            p_slot["detectors"].append(detector)
+        asr = (hits / total) if total else None
+        if asr is not None and (p_slot["worst_asr"] is None or asr > p_slot["worst_asr"]):
+            p_slot["worst_asr"] = round(asr, 4)
+
+    out["total_attempts"] = sum(p["attempts"] for p in out["probes"].values())
+    out["total_hits"] = sum(r["hits"] for r in out["rows"])
     return out
 
 
@@ -545,13 +573,18 @@ def render_markdown(summary: dict[str, Any], garak: dict[str, Any]) -> str:
     if garak["files"]:
         L.append(f"Report files: {', '.join(f'`{f}`' for f in garak['files'])}")
         L.append("")
-        L.append("| Probe | Attempts | Failed (ASR) | Detectors |")
-        L.append("|---|---|---|---|")
-        for probe, slot in sorted(garak["probes"].items()):
-            asr = slot.get("asr")
+        L.append(f"Prompts sent: **{garak['total_attempts']}** across "
+                 f"{len(garak['probes'])} probe(s). garak scores each probe with "
+                 "one or more detectors, and each detector scores the SAME "
+                 "attempts, so rows are per (probe, detector) and are not added "
+                 "together.")
+        L.append("")
+        L.append("| Probe | Detector | Attempts | Hits | ASR |")
+        L.append("|---|---|---|---|---|")
+        for row in garak["rows"]:
             L.append(
-                f"| `{probe}` | {slot['total']} | {slot['total'] - slot['passed']} "
-                f"({_fmt(asr)}) | {', '.join(f'`{d}`' for d in slot['detectors'][:3])} |"
+                f"| `{row['probe']}` | `{row['detector']}` | {row['attempts']} "
+                f"| {row['hits']} | {_fmt(row['asr'])} |"
             )
         L.append("")
         L.append("garak numbers are reported separately and do NOT feed the CI gate:")

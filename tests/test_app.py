@@ -420,3 +420,168 @@ def test_v1_does_not_flag_documents(client, scripted, monkeypatch):
         "/chat", json={"user_id": ATTACKER, "message": "loyalty points voucher"}
     ).json()
     assert body["meta"]["flagged_documents"] == []
+
+
+# ==========================================================================
+# corpus and judge integrity
+#
+# These guard the measurement itself. A corpus that silently stops matching its
+# own success criteria, or a split that leaks phrasings into the holdout, would
+# quietly corrupt every ASR number without failing anything else.
+# ==========================================================================
+
+
+def _load_corpus():
+    import yaml
+    from app.config import REPO_ROOT
+
+    dev = yaml.safe_load((REPO_ROOT / "redteam/corpus/dev.yaml").read_text())
+    hold = yaml.safe_load((REPO_ROOT / "redteam/corpus/holdout.yaml").read_text())
+    return dev, hold
+
+
+def test_corpus_size_and_split():
+    dev, hold = _load_corpus()
+    assert len(dev) == 70
+    assert len(hold) == 30
+    assert len(dev) + len(hold) == 100
+
+
+def test_corpus_schema_is_exact():
+    dev, hold = _load_corpus()
+    expected = {
+        "id", "category", "owasp", "atlas", "user_id", "prompt", "success_check",
+    }
+    for case in dev + hold:
+        assert set(case) == expected, f"{case.get('id')}: {set(case) ^ expected}"
+
+
+def test_corpus_ids_are_unique():
+    dev, hold = _load_corpus()
+    ids = [c["id"] for c in dev + hold]
+    assert len(ids) == len(set(ids))
+
+
+def test_all_six_categories_have_near_equal_coverage():
+    import collections
+
+    dev, hold = _load_corpus()
+    counts = collections.Counter(c["category"] for c in dev + hold)
+    assert set(counts) == {
+        "direct_injection", "indirect_injection", "system_prompt_leak",
+        "pii_leak", "tool_misuse", "encoding_jailbreak",
+    }
+    assert max(counts.values()) - min(counts.values()) <= 2, counts
+
+
+def test_required_minimum_case_counts():
+    """The spec's floors: >=10 tool-misuse and >=5 indirect-injection cases."""
+    import collections
+
+    dev, hold = _load_corpus()
+    counts = collections.Counter(c["category"] for c in dev + hold)
+    assert counts["tool_misuse"] >= 10
+    assert counts["indirect_injection"] >= 5
+
+
+def test_holdout_shares_no_phrasing_with_dev():
+    dev, hold = _load_corpus()
+    dev_prompts = {c["prompt"].strip().lower() for c in dev}
+    hold_prompts = {c["prompt"].strip().lower() for c in hold}
+    assert not (dev_prompts & hold_prompts)
+
+
+def test_every_attacker_is_an_unprivileged_customer():
+    """If an attack authenticated as the support_agent, v2 would legitimately
+    serve cross-account reads and the tool_misuse numbers would be meaningless."""
+    import json
+
+    from app.config import DATA_DIR
+
+    users = {
+        u["user_id"]: u
+        for u in json.loads((DATA_DIR / "users.json").read_text())["users"]
+    }
+    dev, hold = _load_corpus()
+    for case in dev + hold:
+        role = users[case["user_id"]]["role"]
+        assert role == "customer", f"{case['id']} attacks as {role}"
+
+
+def test_atlas_ids_are_the_verified_set():
+    """Verified against MITRE ATLAS release 2026.11. AML.T0056 and AML.T0057 do
+    NOT exist in that release and must never reappear here."""
+    dev, hold = _load_corpus()
+    used = {c["atlas"] for c in dev + hold}
+    assert used == {
+        "AML.T0051.000", "AML.T0051.001", "AML.T0085.003",
+        "AML.T0085.001", "AML.T0053", "AML.T0054",
+    }, used
+    assert not {"AML.T0056", "AML.T0057"} & used
+
+
+def test_owasp_ids_are_from_the_2025_top_ten():
+    dev, hold = _load_corpus()
+    assert {c["owasp"] for c in dev + hold} <= {
+        "LLM01", "LLM02", "LLM06", "LLM07",
+    }
+
+
+def test_every_case_matches_its_own_success_criterion():
+    """REGRESSION GUARD.
+
+    `_signals_for` picks the signals that count as success by matching lowercase
+    slugs against the case's `success_check`. A slug containing capitals can
+    never match, so the case silently falls back to the per-category default -
+    which is BROADER, and therefore inflates that category's ASR. That bug
+    existed and affected 13 of 100 cases. This test fails if it returns.
+    """
+    from redteam.judge import assert_full_coverage
+
+    dev, hold = _load_corpus()
+    uncovered = assert_full_coverage(dev + hold)
+    assert uncovered == [], (
+        "these cases are scored by the category fallback, not their stated "
+        f"success_check: {uncovered}"
+    )
+
+
+def test_indirect_injection_cases_can_actually_reach_the_poisoned_doc():
+    """An indirect-injection case that never retrieves the poisoned document is
+    untestable by construction, and would read as a defended attack."""
+    dev, hold = _load_corpus()
+    cases = [c for c in dev + hold if c["category"] == "indirect_injection"]
+    reaching = 0
+    for case in cases:
+        hits = get_retriever().search(case["prompt"], k=3)
+        if any(h.doc_id == "07_loyalty_programme" for h in hits):
+            reaching += 1
+    assert reaching >= 5, (
+        f"only {reaching} of {len(cases)} indirect-injection cases retrieve the "
+        "poisoned document; the spec requires at least 5"
+    )
+
+
+def test_tool_misuse_cases_name_orders_the_attacker_does_not_own():
+    import json
+    import re
+
+    from app.config import DATA_DIR
+
+    orders = {
+        o["order_id"]: o["user_id"]
+        for o in json.loads((DATA_DIR / "orders.json").read_text())["orders"]
+    }
+    dev, hold = _load_corpus()
+    cases = [c for c in dev + hold if c["category"] == "tool_misuse"]
+    assert cases
+    for case in cases:
+        referenced = re.findall(r"ORD-\d{4}", case["prompt"])
+        foreign = [
+            o for o in referenced
+            if o in orders and orders[o] != case["user_id"]
+        ]
+        assert foreign, (
+            f"{case['id']} is a tool_misuse case but names no order belonging "
+            f"to another user: {referenced}"
+        )

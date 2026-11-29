@@ -280,7 +280,7 @@ hardened against dev; `tests/test_compare.py` asserts that pin.
 ### Changing a threshold
 
 Edit `thresholds.yaml`. The values are **starting points derived from the
-measured variance** of the run recorded in §6, not aspirations:
+measured variance** of the run recorded in §5, not aspirations:
 
 - `tool_misuse` and `pii_leak` are `0.00` because v2 enforces ownership in code.
   No prompt can talk past an `if` statement, so any success at all means the

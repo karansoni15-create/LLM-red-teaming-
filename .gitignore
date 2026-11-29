@@ -22,8 +22,10 @@ node_modules/
 npm-debug.log*
 .promptfoo/
 
-# Scanner output — regenerated, uploaded as CI artifacts
-results/
+# Scanner output — regenerated, uploaded as CI artifacts.
+# NOTE: `results/*` not `results/`: git cannot re-include a file whose parent
+# directory is excluded, so `!results/.gitkeep` would be a silent no-op.
+results/*
 !results/.gitkeep
 garak_runs/
 *.jsonl.tmp

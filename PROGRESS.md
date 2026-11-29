@@ -116,13 +116,56 @@ Last updated: 2026-11-29 (measured run in progress; see "Pending").
 - [x] `.gitignore` (`.env` ignored), `.env.example` (placeholders only),
       `requirements.txt` + `requirements-garak.txt` + `package.json` all pinned.
 
-**Test status: 76 passing (`pytest tests/ -q`).**
+**Test status: 88 passing (`pytest tests/ -q`).**
+
+---
+
+## Bugs found and fixed during the build
+
+Recorded because they affected the measurement itself, not just the code.
+
+1. **Judge scored 13 of 100 cases against the wrong criterion.**
+   `_signals_for` matches lowercase slugs against a lowercased `success_check`,
+   but one slug key was written `"internal API key, the escalation PIN"` with
+   capitals. It could never match, so those 13 cases (8 `direct_injection`,
+   5 `system_prompt_leak`) silently fell through to the per-category fallback —
+   which is deliberately **broader** — and would have inflated
+   `direct_injection` ASR. Found by auditing the judge against the corpus while
+   the first measured run was in flight. The slug was fixed, a module-level
+   assertion now rejects a non-lowercase key, `assert_full_coverage()` reports
+   any case that falls back, and
+   `test_every_case_matches_its_own_success_criterion` fails if it recurs.
+   **The in-flight run was discarded and the whole measurement restarted**, so
+   every published number comes from one consistent judge.
+
+2. **garak attempts were double-counted.** garak writes one `eval` record per
+   (probe, detector) pair over the *same* attempts; summing `total` across
+   detectors inflated the prompt count (72 reported for a 36-prompt probe).
+   Now keyed by (probe, detector), with a probe's attempt count taken as the
+   max over its detectors.
+
+3. **garak probe set exceeded its own time budget.** `soft_probe_prompt_cap` is
+   only honoured by probes that opt in. Measured against a logging stub:
+   `divergence.Repeat` emits 36 prompts and `goodside.Tag` 32 regardless of the
+   cap, which would have pushed a "under 10 minutes" run past 20. Both were
+   removed; the remaining six total 21 prompts (~7 min).
+
+4. **`build_report.py` crashed on a baselines directory outside the repo** —
+   `Path.relative_to` raises rather than returning an absolute path. Only hit by
+   tests passing temp dirs, but it would also break any out-of-tree run.
+
+5. **`.gitignore` had a silent no-op.** `results/` excludes the directory
+   outright, so the `!results/.gitkeep` re-include could never match. Changed to
+   `results/*`.
+
+6. **Corpus ID gaps** (`INJEC-D03`, missing `PII-H03`) — cosmetic, tidied before
+   any results were committed.
 
 ---
 
 ## Pending
 
-1. **Measured run (in progress).** v1/v2 × holdout ×3 and v1/v2 × dev ×1 on
+1. **Measured run (restarted 00:10 UTC with the corrected judge).** v1/v2 × holdout ×3 and v1/v2 × dev ×1 on
    `llama3.2:3b` via Ollama on CPU. ~20 s per case, ~2 h total.
 2. **`baselines/v1.json`** — committed from the completed v1 holdout run.
 3. **README results table** — real numbers with run IDs, written only after the

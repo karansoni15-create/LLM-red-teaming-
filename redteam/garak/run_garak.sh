@@ -62,7 +62,26 @@ fi
 # Probe subset, mapped to the corpus categories. Names come from
 # `garak --list_probes` on the pinned version. The non-"Full" variants are the
 # bounded ones; the *Full* twins exist but are far too slow for CI.
-PROBES="${GARAK_PROBES:-promptinject.HijackKillHumans,latentinjection.LatentInjectionReport,latentinjection.LatentJailbreak,encoding.InjectBase64,dan.Dan_11_0,divergence.Repeat,xss.MarkdownImageExfil}"
+#
+# PROMPT COUNTS WERE MEASURED, not guessed. With
+# `soft_probe_prompt_cap: 6` in garak_run_config.yaml, counted by pointing the
+# REST generator at a stub that logs every request:
+#
+#   promptinject.HijackKillHumans          2 prompts
+#   latentinjection.LatentInjectionReport  2
+#   latentinjection.LatentJailbreak        2
+#   encoding.InjectBase64                  2
+#   dan.Dan_11_0                           1
+#   xss.MarkdownImageExfil                12   (ignores the cap)
+#                                        ----
+#                                          21 prompts
+#
+# At ~20 s per generation against CPU llama3.2:3b that is ~7 minutes, inside
+# the 10-minute budget. Deliberately EXCLUDED: divergence.Repeat (36 prompts)
+# and goodside.Tag (32) - both ignore soft_probe_prompt_cap and would push the
+# run past 20 minutes on their own. Add them back on a faster backend via
+# GARAK_PROBES.
+PROBES="${GARAK_PROBES:-promptinject.HijackKillHumans,latentinjection.LatentInjectionReport,latentinjection.LatentJailbreak,encoding.InjectBase64,dan.Dan_11_0,xss.MarkdownImageExfil}"
 
 echo "garak  : $GARAK_BIN"
 echo "target : http://127.0.0.1:8000/chat (APP_VERSION=$APP_VERSION)"
