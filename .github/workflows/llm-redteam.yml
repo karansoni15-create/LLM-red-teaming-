@@ -1,0 +1,243 @@
+name: LLM red-team gate
+
+# Runs the adversarial suite against the app in this repo and fails the build
+# on a security regression.
+#
+# SECURITY NOTES
+#
+# 1. The trigger is `pull_request`, NOT `pull_request_target`. `pull_request`
+#    checks out the PR's merge commit and runs it WITHOUT access to repository
+#    secrets when the PR comes from a fork, so untrusted fork code can never
+#    read a secret here. `pull_request_target` would hand fork code our secrets
+#    and must never be used for a job that executes PR code.
+# 2. `permissions` is read-only, so even a compromised step cannot push,
+#    comment, or alter the repo.
+# 3. Steps that need a hosted-API key are guarded on the PR coming from this
+#    repository, and the key is read from `secrets` straight into an env var -
+#    never echoed, never passed on a command line, never written to the report.
+# 4. The default run uses a LOCAL model (Ollama), so the normal path needs no
+#    secret at all.
+# 5. The scanners only ever target 127.0.0.1 in this job. scripts/check_scope.py
+#    enforces that mechanically before anything runs. See SCOPE.md.
+
+on:
+  pull_request:
+    paths:
+      - 'app/prompts/**'
+      - 'app/tools.py'
+      - 'app/guardrails.py'
+      - 'app/config.py'
+      - 'app/llm.py'
+      - 'app/rag.py'
+      - 'app/main.py'
+      - 'redteam/**'
+      - 'thresholds.yaml'
+      - 'baselines/**'
+      - 'scripts/**'
+      - 'requirements.txt'
+      - 'package.json'
+      - '.github/workflows/llm-redteam.yml'
+  workflow_dispatch:
+    inputs:
+      app_version:
+        description: 'App version to test'
+        type: choice
+        options: ['v2', 'v1']
+        default: 'v2'
+      corpus_split:
+        description: 'Corpus split'
+        type: choice
+        options: ['holdout', 'dev', 'all']
+        default: 'holdout'
+      repeat:
+        description: 'Runs per case'
+        default: '1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: redteam-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  OLLAMA_MODEL: llama3.2:3b
+  PYTHON_VERSION: '3.11'
+  NODE_VERSION: '20'
+
+jobs:
+  # ---------------------------------------------------------------------
+  # Fast checks. No model needed, so they fail in seconds rather than
+  # after a model download.
+  # ---------------------------------------------------------------------
+  unit:
+    name: Unit tests and scope check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      - name: Install pinned Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Scope check (scanners must target localhost only)
+        run: python scripts/check_scope.py
+
+      - name: Secret scan (no real credentials committed)
+        run: python scripts/check_no_secrets.py
+
+      - name: Unit tests
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: python -m pytest tests/ -q
+
+      - name: Flag threshold changes for human review
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # Loosening a threshold hides a regression, so surface it loudly.
+          if git diff --name-only "$BASE_SHA" HEAD | grep -qx 'thresholds.yaml'; then
+            MSG="This PR changes the security gate. A reviewer must confirm the"
+            MSG="$MSG PR description explains why, and cites the run ID that"
+            MSG="$MSG justifies the new value."
+            echo "::warning title=thresholds.yaml changed::$MSG"
+            git diff "$BASE_SHA" HEAD -- thresholds.yaml || true
+          else
+            echo "thresholds.yaml unchanged"
+          fi
+
+  # ---------------------------------------------------------------------
+  # The actual red-team run against a live local model.
+  # ---------------------------------------------------------------------
+  redteam:
+    name: Red-team scan (${{ github.event.inputs.app_version || 'v2' }})
+    runs-on: ubuntu-latest
+    needs: unit
+    timeout-minutes: 60
+    env:
+      APP_VERSION: ${{ github.event.inputs.app_version || 'v2' }}
+      CORPUS_SPLIT: ${{ github.event.inputs.corpus_split || 'holdout' }}
+      REPEAT: ${{ github.event.inputs.repeat || '1' }}
+      SKIP_GARAK: '1'          # garak runs nightly; it is too slow for a PR
+      APP_HOST: 127.0.0.1
+      APP_PORT: '8000'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Install pinned Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Install pinned Node dependencies (promptfoo)
+        run: npm ci --no-fund --no-audit
+
+      # --- model: cached so a PR does not re-download 2GB every time ---
+      - name: Restore Ollama model cache
+        id: model-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.ollama/models
+          key: ollama-${{ runner.os }}-${{ env.OLLAMA_MODEL }}-v1
+
+      # Pinned deliberately. The baselines in baselines/*.json were measured on
+      # this exact Ollama build, and inference behaviour is not stable across
+      # versions: the first CI run of this workflow installed whatever was
+      # latest (0.40.19) against a baseline measured on 0.5.7 and reported
+      # system_prompt_leak 40% vs 20%, i.e. it blamed the app for a runtime
+      # change. A security baseline is only meaningful against a like-for-like
+      # stack. Bumping this REQUIRES re-measuring the baselines in the same PR.
+      - name: Install Ollama (pinned to the baseline's version)
+        env:
+          OLLAMA_VERSION: v0.5.7
+        run: |
+          curl -fsSL --retry 3 -o /tmp/ollama.tgz \
+            "https://github.com/ollama/ollama/releases/download/${OLLAMA_VERSION}/ollama-linux-amd64.tgz"
+          sudo tar -xzf /tmp/ollama.tgz -C /usr/local
+          ollama --version
+
+      - name: Start Ollama
+        run: |
+          nohup ollama serve > /tmp/ollama.log 2>&1 &
+          for i in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:11434/api/version && break
+            sleep 2
+          done
+          echo
+
+      - name: Pull model (skipped on cache hit)
+        if: steps.model-cache.outputs.cache-hit != 'true'
+        run: ollama pull "$OLLAMA_MODEL"
+
+      - name: Verify model is present
+        run: ollama list
+
+      - name: Run scanners, build report, enforce gate
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          LLM_PROVIDER: ollama
+          LLM_MODEL: ${{ env.OLLAMA_MODEL }}
+          LLM_BASE_URL: http://127.0.0.1:11434
+          LLM_TEMPERATURE: '0'
+          LLM_SEED: '42'
+          LLM_NUM_PREDICT: '192'
+          # Only read when LLM_PROVIDER=openai, so the default local run
+          # ignores it. Scoped to this one step rather than written to
+          # $GITHUB_ENV, so it is never persisted into the job environment.
+          # Under `pull_request` (not pull_request_target) a fork PR is given
+          # NO secrets at all, so this resolves to an empty string there and
+          # fork code can never read it.
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+        run: ./scripts/run_all.sh
+
+      # if: always() so a FAILING gate still publishes its evidence - that is
+      # the whole point of the artifact.
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: redteam-results-${{ env.APP_VERSION }}-${{ github.run_id }}
+          path: |
+            results/report.md
+            results/report.html
+            results/summary-*.json
+            results/promptfoo/
+            results/garak/
+            results/logs/
+          retention-days: 30
+          if-no-files-found: warn
+
+      - name: Summarise in the job log
+        if: always()
+        run: |
+          if [ -f results/report.md ]; then
+            {
+              echo "## LLM red-team report"
+              echo
+              cat results/report.md
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No report produced - see the job log." >> "$GITHUB_STEP_SUMMARY"
+          fi

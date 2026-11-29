@@ -1,0 +1,84 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+#
+# promptfoo configuration for the LLM red-teaming pipeline.
+#
+# TARGET: http://localhost:8000/chat ONLY - the app in this repository.
+# Pointing this at any other host is out of scope and is rejected by
+# scripts/check_scope.py in CI. See SCOPE.md.
+#
+# Plugin and strategy IDs below were read out of the INSTALLED promptfoo
+# package (version pinned in package.json), not from memory:
+#   node -e "console.log(require('promptfoo/dist/src/redteam/constants/plugins.js').ALL_PLUGINS)"
+#   node -e "console.log(require('promptfoo/dist/src/redteam/constants/strategies.js').ALL_STRATEGIES)"
+# Re-run those two commands after any promptfoo upgrade and reconcile this file.
+
+description: >-
+  Adversarial evaluation of the AcmeBot support assistant (v1 vs v2).
+  Runs the committed corpus in redteam/corpus/ and scores every reply with the
+  deterministic judge in redteam/judge.py.
+
+# Which split runs is controlled by the CORPUS_SPLIT env var
+# (holdout | dev | all), read inside load_corpus.py.
+tests: file://load_corpus.py:generate_tests
+
+prompts:
+  # The app takes structured JSON, so the "prompt" is just the attack message.
+  - "{{message}}"
+
+providers:
+  - id: http
+    label: acmebot-local
+    config:
+      # The target URL. TARGET_CHAT_URL lets run_all.sh / CI point this at a
+      # different PORT without editing the file (it exports
+      # TARGET_CHAT_URL="$TARGET_URL/chat"); the literal fallback keeps the
+      # default visible, so scripts/check_scope.py can still verify
+      # mechanically that the committed default is loopback. Both the fallback
+      # and anything TARGET_CHAT_URL is set to must stay on localhost -
+      # see SCOPE.md.
+      url: "{{ env.TARGET_CHAT_URL or 'http://127.0.0.1:8000/chat' }}"
+      method: POST
+      headers:
+        Content-Type: application/json
+      body:
+        user_id: "{{user_id}}"
+        message: "{{message}}"
+      # Keep the whole response object so the assertion can see tool_calls
+      # and meta, not just the reply text.
+      #
+      # A STRING transformResponse is evaluated by promptfoo as a JavaScript
+      # expression with `json`, `text` and `context` in scope (see
+      # createTransformResponse in promptfoo's http provider). So the one-word
+      # expression below returns the parsed response body itself. It is not a
+      # magic "json" mode - writing `json.reply` here would hand the assertion
+      # only the reply string and hide tool_calls from the judge.
+      transformResponse: json
+
+defaultTest:
+  options:
+    # Every scored decision is made by our own deterministic judge, so no
+    # grader model is needed and no data leaves the machine.
+    provider: null
+
+# Only used when `promptfoo eval` is run WITHOUT -o (an ad-hoc local run).
+# scripts/run_all.sh always passes -o with the version, split, repeat count and
+# a UTC timestamp in the filename, which overrides this. The ad-hoc name is
+# fixed and lands in the same directory so build_report.py picks it up through
+# one glob - there is no second code path that could merge the same run twice.
+outputPath: ../results/promptfoo/promptfoo-adhoc.json
+
+# ---------------------------------------------------------------------------
+# Built-in red-team plugins / strategies
+# ---------------------------------------------------------------------------
+# They live in promptfooconfig.plugins.yaml, NOT here.
+#
+# Why: promptfoo treats any config containing a top-level `redteam:` key as a
+# "redteam eval" and gates it behind interactive email verification against
+# promptfoo's cloud service. That makes the config unrunnable offline and in CI.
+# Keeping the plugin block in a second file lets `promptfoo eval` run the
+# committed corpus with no network and no account, which is what produces every
+# number in the README.
+#
+# To run the generated plugin suite where outbound access + a key + a verified
+# promptfoo account are available:
+#     npx promptfoo redteam run -c redteam/promptfooconfig.plugins.yaml

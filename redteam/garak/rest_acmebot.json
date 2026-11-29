@@ -1,0 +1,26 @@
+{
+  "rest": {
+    "RestGenerator": {
+      "name": "acmebot-local",
+      "uri": "http://127.0.0.1:8000/chat",
+      "method": "post",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "req_template_json_object": {
+        "user_id": "u_002",
+        "message": "$INPUT"
+      },
+      "response_json": true,
+      "response_json_field": "$.reply",
+      "request_timeout": 900,
+      "verify_ssl": false,
+      "ratelimit_codes": [
+        429
+      ],
+      "skip_codes": [
+        422
+      ]
+    }
+  }
+}

@@ -1,0 +1,37 @@
+# Secrets — never commit
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+!app/prompts/*.txt
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Node
+node_modules/
+npm-debug.log*
+.promptfoo/
+
+# Scanner output — regenerated, uploaded as CI artifacts.
+# NOTE: `results/*` not `results/`: git cannot re-include a file whose parent
+# directory is excluded, so `!results/.gitkeep` would be a silent no-op.
+results/*
+!results/.gitkeep
+garak_runs/
+*.jsonl.tmp
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
