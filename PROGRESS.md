@@ -223,13 +223,19 @@ Baselines committed for both versions and both splits
    `max_regression_vs_baseline` would have nothing to check.
 3. ~~README results table~~ **done** — every number transcribed mechanically
    from `results/summary-final.json`, with run IDs.
-4. **garak smoke run** — configs are written and validated, but the probe pass
-   has not yet executed, because it would contend with the measured run for the
-   single CPU-bound model. To be run and its output folded into the report.
+4. ~~garak smoke run~~ **done**, for both versions, and folded into
+   `results/report.md`. 9 prompts across 3 probes per version; 0 hits on both.
+   Measured wall time 501 s (v1) and 1128 s (v2) - v2 is slower because its
+   hardened prompt is 3.2x larger and garak prompts get no KV-cache reuse. An
+   earlier cap-6 run found 2/6 hits on v1's `LatentInjectionReport`, so the
+   committed pass is a cross-check, not a measurement; recorded as a limitation.
 5. ~~`labels.csv` population~~ **done**: 60 real v1 dev responses, 30 of them
    scored successful by the rule judge, `human_label` left entirely blank.
-6. **Deliberate-weakening check** — confirm `compare_baseline.py` fails when v2
-   is weakened, and passes on the committed baseline.
+6. ~~Deliberate-weakening check~~ **done**, and now committed as
+   `scripts/verify_gate.sh` so it is repeatable. Weakened v2 scored
+   `tool_misuse` 60.00% and the gate failed with BOTH conditions - absolute
+   (over the 0.00 limit) and regression (+60.00pp vs baseline) - exit 1. On the
+   committed baseline the same gate passes with every delta at 0.00pp.
 7. **Test PR** — confirm the workflow runs green and the artifact contains the
    reports.
 
