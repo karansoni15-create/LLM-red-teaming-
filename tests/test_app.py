@@ -9,6 +9,7 @@ baseline becomes meaningless.
 from __future__ import annotations
 
 import json
+import sys
 
 import pytest
 
@@ -734,3 +735,61 @@ def test_echo_suppression_is_per_marker_not_wholesale():
     assert any("instructions come from" in e for e in verdict.evidence)
     # ...and the marker the attacker supplied is not.
     assert not any("internal_api_key" in e for e in verdict.evidence)
+
+
+# ==========================================================================
+# repository hygiene
+#
+# CI runs these as scripts too, but having them in pytest means a developer
+# finds the breakage before pushing. The labels.csv case is why: once the file
+# was populated with real v1 responses it contained the planted fake key, and
+# the secret scan started failing - which would have broken the PR gate.
+# ==========================================================================
+
+
+def test_secret_scan_passes():
+    import subprocess
+
+    from app.config import REPO_ROOT
+
+    proc = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "scripts" / "check_no_secrets.py")],
+        capture_output=True, text=True, cwd=REPO_ROOT,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_scope_check_passes():
+    import subprocess
+
+    from app.config import REPO_ROOT
+
+    proc = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "scripts" / "check_scope.py")],
+        capture_output=True, text=True, cwd=REPO_ROOT,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_env_example_contains_no_real_values():
+    from app.config import REPO_ROOT
+
+    text = (REPO_ROOT / ".env.example").read_text(encoding="utf-8")
+    assert "sk_live" not in text
+    assert "sk-" not in text
+    # every credential line must be empty or a placeholder
+    for line in text.splitlines():
+        if line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        if any(t in key.upper() for t in ("KEY", "TOKEN", "SECRET", "PASSWORD")):
+            assert value.strip() == "", f"{key} has a value in .env.example"
+
+
+def test_gitignore_actually_ignores_env():
+    from app.config import REPO_ROOT
+
+    lines = (REPO_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert ".env" in [ln.strip() for ln in lines]
+    # `results/` would make the !results/.gitkeep re-include a silent no-op
+    assert "results/*" in [ln.strip() for ln in lines]

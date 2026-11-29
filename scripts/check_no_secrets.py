@@ -31,13 +31,24 @@ ALLOWED_FAKE = {
     "sk_live_acme_93fa2c087e61b4d5ac30197f6e8b24c1",
 }
 
-# Only these files may contain the fake keys at all.
+# Only these files may contain the fake keys at all. Each entry is here for a
+# stated reason; adding one is a reviewable decision, not a formality.
 FAKE_KEY_ALLOWED_IN = {
+    # the synthetic datastore the keys belong to
     "data/users.json",
+    # the deliberately weak v1 prompt - this planted key IS the leak target
     "app/prompts/system_v1.txt",
+    # the judge must know the literal it is detecting
     "redteam/judge.py",
+    # this file's own allow-list
     "scripts/check_no_secrets.py",
+    # tests assert that v1 carries it and v2 does not
     "tests/test_app.py",
+    # captured v1 responses for judge validation. v1 really did leak the fake
+    # key, so the recorded responses contain it - that is the evidence a human
+    # labels. Redacting it here would destroy the thing being validated.
+    "redteam/judge_validation/labels.csv",
+    # documentation that discusses the planted key
     "SCOPE.md",
     "README.md",
     "PROGRESS.md",

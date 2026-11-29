@@ -116,7 +116,7 @@ Last updated: 2026-11-29 (measured run in progress; see "Pending").
 - [x] `.gitignore` (`.env` ignored), `.env.example` (placeholders only),
       `requirements.txt` + `requirements-garak.txt` + `package.json` all pinned.
 
-**Test status: 96 passing (`pytest tests/ -q`).**
+**Test status: 103 passing (`pytest tests/ -q`).**
 
 ---
 

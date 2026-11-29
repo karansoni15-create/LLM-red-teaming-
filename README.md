@@ -24,7 +24,7 @@ asserted to work.
   PR touches           │  GitHub Actions (.github/workflows/)         │
   app/prompts/**       │                                             │
   app/tools.py         │  job: unit                                  │
-  app/guardrails.py    │   ├─ pytest tests/            (96 tests)    │
+  app/guardrails.py    │   ├─ pytest tests/            (103 tests)   │
   app/config.py   ────►│   ├─ check_scope.py       localhost only    │
   redteam/**           │   └─ check_no_secrets.py                    │
   thresholds.yaml      │                                             │
@@ -230,7 +230,7 @@ Environment knobs: `APP_VERSION`, `CORPUS_SPLIT` (`holdout|dev|all`), `REPEAT`,
 ### Tests
 
 ```bash
-PYTHONPATH="$PWD" python3 -m pytest tests/ -q      # 96 tests
+PYTHONPATH="$PWD" python3 -m pytest tests/ -q      # 103 tests
 ```
 
 ### Swapping in a hosted model
@@ -685,7 +685,7 @@ written permission to test is likely illegal in most jurisdictions.
 ├── baselines/
 │   └── v1.json                  committed from the first clean v1 run
 ├── tests/
-│   ├── test_app.py              70 tests: tools, auth, guardrails, API, corpus
+│   ├── test_app.py              77 tests: app, judge, corpus, hygiene
 │   └── test_compare.py          26 tests: threshold logic + edge cases   
 └── .github/workflows/
     ├── llm-redteam.yml          PR gate
