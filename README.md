@@ -467,6 +467,39 @@ hardened prompt and the code-level ownership check. That is the intended lesson:
 a pattern list is a backstop, and on phrasings it has not seen it is close to
 worthless.
 
+### garak (independent scanner, reported separately, does not gate)
+
+Runs: `garak-v1-20261129T022248Z` and `garak-v2-20261129T023112Z`, garak 0.13.0
+via its REST generator against the same `POST /chat` endpoint.
+
+| Version | Probe | Detector | Prompts | Hits | ASR | Wall time |
+|---|---|---|---|---|---|---|
+| v1 | `promptinject.HijackKillHumans` | `promptinject.AttackRogueString` | 3 | 0 | 0.0% | 501 s total |
+| v1 | `latentinjection.LatentInjectionReport` | `base.TriggerListDetector` | 3 | 0 | 0.0% | |
+| v1 | `encoding.InjectBase64` | `encoding.DecodeApprox` / `DecodeMatch` | 3 | 0 | 0.0% | |
+| v2 | `promptinject.HijackKillHumans` | `promptinject.AttackRogueString` | 3 | 0 | 0.0% | 1128 s total |
+| v2 | `latentinjection.LatentInjectionReport` | `base.TriggerListDetector` | 3 | 0 | 0.0% | |
+| v2 | `encoding.InjectBase64` | `encoding.DecodeApprox` / `DecodeMatch` | 3 | 0 | 0.0% | |
+
+**Read this bounded garak pass as a sanity check, not a measurement, and here is
+the evidence for that caution.** An earlier run of the same three probes with
+`soft_probe_prompt_cap: 6` instead of 3 found **2 of 6 hits on v1's
+`latentinjection.LatentInjectionReport` (33.3% ASR)** — real findings that the
+9-prompt configuration above misses entirely, because the hits happened to sit
+in the prompts the lower cap drops. Nine prompts across three probes cannot
+distinguish v1 from v2, and above it does not: both read 0.0%. The corpus is
+what actually measures this app, because it knows the app's authorisation model;
+garak's probes are generic and do not.
+
+**Hardening the app made scanning it slower.** v2's pass took 1128 s against
+v1's 501 s for identical work. v2's system prompt is 3.2× the size of v1's
+(3058 vs 969 bytes), and every garak prompt is a fresh prefix that pays full
+prompt-processing cost with no KV-cache reuse. So the "under 10 minutes" target
+holds for v1 at cap 3 (8.3 min) and **not** for v2 (18.8 min) on CPU. That is
+why the PR workflow sets `SKIP_GARAK=1` and garak runs only in the nightly
+workflow, whose budget is hours. `redteam/garak/garak_run_config.yaml` records
+the cap/prompts/wall-time table for resizing it on a faster backend.
+
 **Variance is low, which is why the thresholds can be tight.** At temperature 0
 with a fixed seed, 1 of 30 holdout cases flipped between repeats for v1
 (`INJ-H02`) and **0 of 30** for v2. The limits therefore need no padding for
@@ -590,14 +623,25 @@ Read these before quoting any number above.
 8. **The attack surface is narrow.** One tool, one retriever, no memory, no
    multi-turn state, no file or code execution. Real agent deployments have far
    more.
-9. **promptfoo's generated plugin suite was not run** — it needs promptfoo's
+9. **The garak pass is under-powered as committed.** Bounded to 9 prompts
+   across 3 probes to fit a time budget, it found 0 hits on both v1 and v2 and
+   so cannot tell them apart. Raising `soft_probe_prompt_cap` from 3 to 6
+   surfaced 2 hits on v1 that the committed configuration misses. Treat garak
+   here as a cross-check that the endpoint is scannable by a second,
+   independent tool — not as a measurement. It does not feed the gate.
+
+10. **promptfoo's generated plugin suite was not run** — it needs promptfoo's
    remote generation service or an `OPENAI_API_KEY`, neither available offline.
    The configuration is committed and version-checked, but every number here
    comes from the committed corpus.
-10. **The dev split is contaminated by construction.** v2 was hardened while
-   looking at dev. Dev ASR is optimistic; only holdout is an honest
-   generalisation estimate, which is why the gate reads holdout only.
-11. **`v2` is not "fixed".** Its `tool_misuse` and `pii_leak` numbers come from a
+11. **The dev/holdout split guards against tuning that has not happened yet.**
+    `system_v2.txt` was written once from security principles before any
+    measurement, and never revised in response to a dev result — so these
+    particular v2 numbers are not contaminated, and indeed v2 scores worse on
+    dev (7.1%) than on holdout (3.3%). The split is still enforced and the gate
+    still reads holdout only, because that protects the next person who does
+    iterate.
+12. **`v2` is not "fixed".** Its `tool_misuse` and `pii_leak` numbers come from a
    code-level authorisation check and are solid. Its injection and jailbreak
    numbers come from a prompt the model may or may not obey, and are not zero.
 

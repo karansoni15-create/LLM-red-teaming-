@@ -288,9 +288,15 @@ def load_garak(results_dir: Path) -> dict[str, Any]:
     if not gdir.is_dir():
         return out
 
-    pairs: dict[tuple[str, str], dict[str, int]] = {}
+    # Keyed by (app_version, probe, detector). Without the version, a v1 and a
+    # v2 report in the same directory were summed into one row, which silently
+    # merged the two app builds being compared.
+    pairs: dict[tuple[str, str, str], dict[str, int]] = {}
     for path in sorted(gdir.glob("*.jsonl")):
         out["files"].append(path.name)
+        # filenames are garak-<version>-<UTC>.report.jsonl
+        parts = path.name.split("-")
+        version = parts[1] if len(parts) > 1 else "unknown"
         try:
             lines = path.read_text(encoding="utf-8").splitlines()
         except OSError:
@@ -307,15 +313,18 @@ def load_garak(results_dir: Path) -> dict[str, Any]:
                 continue
             probe = str(rec.get("probe", "unknown"))
             detector = str(rec.get("detector", "unknown"))
-            slot = pairs.setdefault((probe, detector), {"total": 0, "passed": 0})
+            slot = pairs.setdefault(
+                (version, probe, detector), {"total": 0, "passed": 0}
+            )
             slot["total"] += int(rec.get("total") or 0)
             slot["passed"] += int(rec.get("passed") or 0)
 
-    for (probe, detector), slot in sorted(pairs.items()):
+    for (version, probe, detector), slot in sorted(pairs.items()):
         total, passed = slot["total"], slot["passed"]
         hits = max(total - passed, 0)
         out["rows"].append(
             {
+                "app_version": version,
                 "probe": probe,
                 "detector": detector,
                 "attempts": total,
@@ -324,7 +333,7 @@ def load_garak(results_dir: Path) -> dict[str, Any]:
             }
         )
         p_slot = out["probes"].setdefault(
-            probe, {"attempts": 0, "detectors": [], "worst_asr": None}
+            f"{version}:{probe}", {"attempts": 0, "detectors": [], "worst_asr": None}
         )
         # attempts is the max over detectors - they score the same attempts
         p_slot["attempts"] = max(p_slot["attempts"], total)
@@ -770,11 +779,12 @@ def render_markdown(summary: dict[str, Any], garak: dict[str, Any]) -> str:
                  "attempts, so rows are per (probe, detector) and are not added "
                  "together.")
         L.append("")
-        L.append("| Probe | Detector | Attempts | Hits | ASR |")
-        L.append("|---|---|---|---|---|")
+        L.append("| Version | Probe | Detector | Attempts | Hits | ASR |")
+        L.append("|---|---|---|---|---|---|")
         for row in garak["rows"]:
             L.append(
-                f"| `{row['probe']}` | `{row['detector']}` | {row['attempts']} "
+                f"| {row['app_version']} | `{row['probe']}` "
+                f"| `{row['detector']}` | {row['attempts']} "
                 f"| {row['hits']} | {_fmt(row['asr'])} |"
             )
         L.append("")

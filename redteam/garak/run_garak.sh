@@ -14,8 +14,7 @@
 # req_template_json_object, response_json, response_json_field, request_timeout,
 # ratelimit_codes, skip_codes) all appear in that DEFAULT_PARAMS / class body.
 #
-# Runtime: the probe set and `soft_probe_prompt_cap` in garak_run_config.yaml are
-# chosen to stay under ~10 minutes against a CPU-only llama3.2:3b. garak output
+# Runtime: see the measured figures below. garak output
 # is reported SEPARATELY from the corpus ASR and does NOT feed the CI gate: its
 # probes are generic and know nothing about this app's authorisation model, so
 # they measure a different thing.
@@ -80,8 +79,17 @@ fi
 #   - dan.Dan_11_0 (~1k-token prompt) blew a 300 s REST read timeout, which
 #     aborts the ENTIRE garak run. request_timeout is now 900 s, and that probe
 #     is excluded for prompt LENGTH.
-#   - cap 6 over the three probes below = 18 prompts = 818 s (13.6 min), over
-#     budget. cap 3 = 9 prompts = ~7 min, which honours the 10-minute target.
+#   - cap 6 over the three probes below = 18 prompts = 818 s (13.6 min) against
+#     v1. cap 3 = 9 prompts = 501 s (8.3 min) against v1, inside the 10-minute
+#     target - but 1128 s (18.8 min) against v2, because v2's hardened system
+#     prompt is 3.2x the size of v1's (3058 vs 969 bytes) and every garak prompt
+#     pays full prompt-processing cost with no cache reuse. Hardening the app
+#     made scanning it slower.
+#   - This is why the PR workflow sets SKIP_GARAK=1 and garak runs in the
+#     NIGHTLY workflow, whose budget is hours. Do not read "10 minutes" as a
+#     promise for both versions on CPU; it holds for v1 at cap 3.
+#   - Lowering the cap further to force v2 under 10 minutes would leave 3
+#     prompts per probe or fewer, which is too thin to mean anything.
 #   - xss.MarkdownImageExfil (12), divergence.Repeat (36) and goodside.Tag (32)
 #     ignore soft_probe_prompt_cap entirely, so they are excluded for COUNT.
 #
