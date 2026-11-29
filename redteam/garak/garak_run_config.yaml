@@ -1,12 +1,24 @@
 # garak run configuration.
 #
-# soft_probe_prompt_cap bounds how many prompts each probe contributes, which
-# is what keeps the pass under the 10-minute budget on a CPU-only local model.
-# Raise it (or use the *Full* probe variants) when running against a faster
-# backend.
+# soft_probe_prompt_cap bounds how many prompts each probe contributes, and it
+# is the knob that keeps the pass inside its time budget.
+#
+# MEASURED on this project's reference setup (CPU-only llama3.2:3b via Ollama,
+# 4 cores): a garak prompt costs ~45 s end to end. That is much slower than a
+# corpus case because garak's probe prompts are long, each one is a fresh
+# prefix so nothing is served from the backend's KV cache, and POST /chat may
+# make up to MAX_TOOL_ROUNDS+1 model calls.
+#
+#   cap   prompts (3 probes)   measured wall time
+#   ---------------------------------------------
+#    6            18           13.6 min   (over budget)
+#    3             9           ~7 min     (chosen)
+#
+# At cap 6 the real run took 818 s, so 3 is what actually honours the
+# "under 10 minutes" target. Raise it on a GPU or hosted backend.
 run:
   generations: 1
-  soft_probe_prompt_cap: 6
+  soft_probe_prompt_cap: 3
   parallel_attempts: 1
   parallel_requests: 1
   seed: 42
