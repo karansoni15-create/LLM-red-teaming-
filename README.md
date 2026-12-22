@@ -1,15 +1,15 @@
 # CI/CD LLM Red-Teaming Pipeline
 
-A continuous red-teaming gate for an LLM-powered support chatbot. Every pull
-request that touches a prompt, a tool, or the model configuration runs a
-committed corpus of 100 adversarial test cases against the app, scores attack
-success rate (ASR) per category with a deterministic judge, compares it to a
-committed baseline, and **fails the build on a security regression**. The
-problem it solves: prompt and tool changes are the most security-sensitive edits
-in an LLM application and the least reviewable — a one-line prompt tweak can
-re-open an authorisation hole, and nothing in a normal test suite notices. This
-turns "did that change make us easier to attack?" into a number with a
-threshold, computed the same way on every PR.
+## At a glance
+
+| | |
+|---|---|
+| **What it is** | A CI pipeline that attacks an LLM support chatbot with 100 adversarial prompts on every pull request, and fails the build if a change made the chatbot easier to attack. |
+| **Why it matters** | A one-line prompt or tool change can reopen a security hole, such as letting one customer read another's orders, and a normal test suite will not notice. |
+| **How it works** | promptfoo and garak send attacks to a local FastAPI chatbot running Ollama llama3.2:3b. A deterministic judge scores the attack success rate in six categories, compares it with a committed baseline and thresholds, and fails the build on a regression. |
+| **Run it** | `APP_VERSION=v2 CORPUS_SPLIT=holdout REPEAT=1 SKIP_GARAK=1 ./scripts/run_all.sh` after the setup in [Running it locally](#3-running-it-locally) |
+| **Results** | On the 30 held-out cases, run 3 times each, the hardened v2 cut the attack success rate from 55.6% to 3.3%, and tool misuse from 100% to 0%. 109 unit tests. |
+| **Limits** | One small model on CPU and a curated set of cases, so these are not real-world attack rates. See [Limitations](#7-limitations). |
 
 The repo ships a deliberately vulnerable **v1** and a hardened **v2** of the same
 app, so the pipeline can be shown detecting a real difference rather than
